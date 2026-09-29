@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Harbor Mutual: report a claim (demo)</title>
+<style>body{font:16px system-ui;margin:2rem;max-width:40rem} label{display:block;margin:.8rem 0} input,textarea{width:100%;padding:.4rem} .note{color:#555;font-size:.9rem}</style>
+</head><body>
+<h1>Report a car claim</h1>
+<p class="note">A demo form for decosa-cu. Harbor Mutual is fictional; nothing here is a real insurer.</p>
+<form id="claim" method="post" action="/claims">
+  <label>Full name <input id="name" name="name" autocomplete="name"></label>
+  <label>Policy number <input id="policy" name="policy"></label>
+  <label>Date of loss <input id="date" name="date" type="date"></label>
+  <label>What happened? <textarea id="what" name="what" rows="3"></textarea></label>
+  <button type="button" id="draft" onclick="fetch('/claims/draft', {method: 'POST', body: new FormData(document.getElementById('claim'))}).then(() => document.getElementById('status').textContent = 'Draft saved')">Save draft</button>
+  <button type="submit" id="send">Submit claim</button>
+</form>
+<p id="status" role="status"></p>
+</body></html>

@@ -1,0 +1,16 @@
+decosa-cu
+Copyright 2026 Seth Pratt
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This is the computer-use engine from decosa-api, the backend behind decosa.ai, published on its own. In decosa-api the
+same files carry an Apache-2.0 exception to that project's AGPL-3.0-or-later licence; the products built on the engine
+there are not part of this package.
+
+"Decosa" is a trademark. The licence covers the code, not the name or logo.
+
+Optional models and tools this package can talk to (not included; each keeps its own licence):
+  decosaai/decosa-commit-detector-xlmr-large  Apache-2.0  (commit detector; base XLM-RoBERTa large, MIT)
+  Playwright (Microsoft)                       Apache-2.0  (browser automation; optional dependency)
+  httpx                                        BSD-3-Clause
+  websockets                                   BSD-3-Clause (optional: the remote transport)

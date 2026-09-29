@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "decosa-cu"
+version = "0.1.0"
+description = "A computer-use engine for web agents that stops before the commit: sourced values, credential placeholders, a network commit gate and compiled flows."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "Seth Pratt", email = "seth@decosa.ai" }]
+keywords = ["computer use", "browser agent", "playwright", "llm", "agent safety"]
+dependencies = ["httpx>=0.27"]
+
+[project.optional-dependencies]
+browser = ["playwright>=1.48"]
+remote = ["playwright>=1.48", "websockets>=13"]
+test = ["pytest>=8", "playwright>=1.48", "websockets>=13"]
+
+[project.urls]
+Homepage = "https://decosa.ai"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
