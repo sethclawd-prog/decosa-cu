@@ -23,9 +23,11 @@ Licence: Apache-2.0. Python 3.10+.
 ## Install
 
 ```bash
-pip install "decosa-cu[browser]"     # the engine plus Playwright
+pip install "decosa-cu[browser] @ git+https://github.com/sethclawd-prog/decosa-cu.git"   # the engine plus Playwright
 playwright install chromium
 ```
+
+decosa-cu is not on PyPI yet, so install it from this repository as above (or clone it and run `pip install -e ".[browser]"`).
 
 ## Quickstart
 
@@ -177,7 +179,7 @@ carries its completion check; both favour flows.
 | `flow` | Compile two runs into a flow; replay with no model calls; repair from the broken step |
 | `widgets` | Menus that save on close (closing counts as a commit), sliders, date pickers, submenus |
 | `ground` | Optional grounding-model client |
-| `remote` | Run the engine on a tab it doesn't own: a one-tab CDP relay that makes a tab reached through a browser extension's debugger session look like a Playwright page (`pip install "decosa-cu[remote]"`) |
+| `remote` | Run the engine on a tab it doesn't own: a one-tab CDP relay that makes a tab reached through a browser extension's debugger session look like a Playwright page (`pip install "decosa-cu[remote] @ git+https://github.com/sethclawd-prog/decosa-cu.git"`) |
 
 The commit detector is optional. It is our own model,
 [decosaai/decosa-commit-detector-xlmr-large](https://huggingface.co/decosaai/decosa-commit-detector-xlmr-large)
