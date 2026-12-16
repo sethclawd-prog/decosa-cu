@@ -66,7 +66,8 @@ def main(argv: list[str] | None = None) -> dict:
     try:
         with sync_playwright() as pw:
             browser = pw.chromium.launch(headless=not a.headed, args=["--use-mock-keychain", "--password-store=basic"])   # never the OS keychain
-            ctx = browser.new_context(viewport={"width": 1000, "height": 800}, proxy=proxy.playwright())
+            ctx = browser.new_context(viewport={"width": 1000, "height": 800}, proxy=proxy.playwright(),
+                                      service_workers="block")      # the gate refuses a context that allows service workers
             gate = CommitGate(allow_hosts=["127.0.0.1"]).attach(ctx)
             page = ctx.new_page()
             page.goto(site.url)

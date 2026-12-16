@@ -35,7 +35,7 @@ def browser():
 
 
 def _page(browser):
-    ctx = browser.new_context(viewport={"width": 1000, "height": 700})
+    ctx = browser.new_context(service_workers="block", viewport={"width": 1000, "height": 700})
     page = ctx.new_page()
     page.set_content(SHELL)
     page.wait_for_timeout(300)
@@ -88,7 +88,7 @@ MENU_DOC = html.escape("""<html><body><div>Labels: <span id="labels">none</span>
 
 
 def test_popup_close_works_inside_an_iframe(browser):
-    ctx = browser.new_context(viewport={"width": 1000, "height": 700})
+    ctx = browser.new_context(service_workers="block", viewport={"width": 1000, "height": 700})
     page = ctx.new_page()
     page.set_content(f"<html><body><div style='height:120px'>shell</div><iframe name='app' style='width:600px;height:400px' srcdoc=\"{MENU_DOC}\"></iframe></body></html>")
     page.wait_for_timeout(300)

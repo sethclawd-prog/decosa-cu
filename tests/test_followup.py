@@ -73,11 +73,15 @@ def browser():
         b.close()
 
 
+GITEA_FOLLOWUP = [r"^/-/fetch-redirect$"]     # the app's follow-up POST path, declared (v0.1.1)
+
+
 def _run(server, browser, *, release: bool, grace: float = 5.0, delay: float = 0.0):
     _H.posts.clear()
     _H.delay = delay
-    ctx = browser.new_context()
-    gate = CommitGate(allow_hosts=["127.0.0.1"], followup_grace_s=grace).attach(ctx)     # mode "writes", DOM guard on
+    ctx = browser.new_context(service_workers="block")
+    gate = CommitGate(allow_hosts=["127.0.0.1"], followup_grace_s=grace,
+                      followup_posts=GITEA_FOLLOWUP).attach(ctx)                          # mode "writes", DOM guard on
     page = ctx.new_page()
     page.goto(server)
     if release:
@@ -123,7 +127,7 @@ def test_revoke_ends_the_follow_up_allowance(server, browser):
     """The engine revokes before its next action: a follow-up that arrives after that is a new write and is held."""
     _H.posts.clear()
     _H.delay = 0.8
-    ctx = browser.new_context()
+    ctx = browser.new_context(service_workers="block")
     gate = CommitGate(allow_hosts=["127.0.0.1"], followup_grace_s=5.0).attach(ctx)
     page = ctx.new_page()
     page.goto(server)
@@ -140,7 +144,7 @@ def test_a_scoped_release_has_no_follow_up(server, browser):
     """release(only=...) opens exactly the matching request (ehr-drafts' draft save): no follow-up rides on it."""
     _H.posts.clear()
     _H.delay = 0.0
-    ctx = browser.new_context()
+    ctx = browser.new_context(service_workers="block")
     gate = CommitGate(allow_hosts=["127.0.0.1"], followup_grace_s=5.0).attach(ctx)
     page = ctx.new_page()
     page.goto(server)

@@ -130,9 +130,20 @@ def replay(page, flow: dict, params: dict[str, str], *, chat: Optional[AG.ChatFn
     """-> {outcome, replayed_steps, broke_at, broke_why, repaired, calls, cost_usd, prompt_tokens, completion_tokens, steps}
     However replay ends, an approval it gave that no request used is dropped."""
     hooks = hooks or AG.Hooks()
+    held0 = AG._held_writes(hooks.gate) if hooks.gate is not None else []
     try:
-        return _replay(page, flow, params, chat=chat, task=task, cfg=cfg, values=values, hooks=hooks, repair=repair,
-                       decide_steps=decide_steps, allow_single_run=allow_single_run)
+        out = _replay(page, flow, params, chat=chat, task=task, cfg=cfg, values=values, hooks=hooks, repair=repair,
+                      decide_steps=decide_steps, allow_single_run=allow_single_run)
+        if hooks.gate is not None and out.get("outcome") in ("verified", "replayed_unverified", "done", "max_steps"):
+            # same rule as agent.run: never a success outcome while a write made during the replay was held, or when the
+            # gate cannot say (fail closed)
+            h1 = AG._held_writes(hooks.gate)
+            new = None if (held0 is None or h1 is None) else h1[len(held0):]
+            if new is None or new:
+                what = "held writes could not be read" if new is None else ", ".join(
+                    f"{e.get('method', '?')} {e.get('path') or e.get('host') or '?'}" for e in new[:5])
+                out.update(outcome="blocked", broke_why=f"a write was held, not sent ({what[:160]})", held_writes=what[:200])
+        return out
     finally:
         if hooks.gate is not None:
             AG.revoke_unused(hooks.gate, page)

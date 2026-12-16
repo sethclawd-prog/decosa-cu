@@ -39,23 +39,37 @@ EN = [r"place (the |my |your )?order", r"order now", r"pay", r"pay now", r"purch
       r"file (the |my |your |a )?(claim|return|report|application|appeal|complaint|dispute|form|taxes)", r"file now", r"e-?file", r"e-?sign",
       r"sign", r"sign (and|&) (submit|send|file|finish)", r"sign (now|here|document|the (form|document|application))", r"authori[sz]e( payment)?",
       r"book", r"book now", r"reserve", r"subscribe", r"donate", r"publish", r"post", r"agree (and|&) (submit|pay|continue)", r"i agree",
-      r"accept (and|&) pay", r"enrol?l now", r"apply now"]
+      r"accept (and|&) pay", r"enrol?l now", r"apply now",
+      # intent classes (30 Sep 2026: "Approve payment", "Complete transaction", "Proceed to payment", "Release funds",
+      # "Execute trade", "Erase my data", "Terminate contract", "Approve" and "Empty trash permanently" all went through).
+      # Pay, transfer, approve, delete, terminate, trade: any button that does one of these waits for a person; an
+      # ambiguous "Approve" or "Confirm" on its own does too (fail closed).
+      r"(proceed|continue|go) to (payment|pay|checkout)", r"make (a |the )?payments?", r"process (the )?payments?",
+      r"(submit|send|release|complete|approve|authori[sz]e|schedule) (the |this )?payments?",
+      r"complete (the |this )?(transaction|transfer|trade|payment)", r"(confirm|approve|execute) (the |this )?(transaction|transfer)",
+      r"release (the )?(funds|payment|money|escrow|hold|wire)", r"disburse( \w+)?", r"remit( \w+)?", r"send funds", r"move money",
+      r"approve( \w+)?", r"authori[sz]e( \w+)?", r"grant (access|approval|permission)",
+      r"erase( \w+){0,3}", r"purge( \w+)?", r"wipe( \w+)?", r"destroy( \w+)?", r"empty (the )?(trash|bin|recycle bin)",
+      r"(delete|remove|erase) (\w+ ){0,3}permanently", r"permanently (delete|remove|erase)",
+      r"terminate( \w+)?", r"revoke( \w+)?", r"rescind( \w+)?",
+      r"end (the |my |this )?(contract|agreement|subscription|service|lease|membership|policy)", r"deactivate( \w+)?",
+      r"execute( \w+)?", r"(place|submit) (a |the )?(trade|bid)", r"trade now", r"sell( now| all| shares| position| order)?"]
 
 # The other 23 EU languages (imperative, infinitive and noun forms of submit / send / pay / buy / order / confirm / delete /
 # sign / transfer / finish as they appear on buttons), then eight more languages common in US forms and our language pack.
 OTHER = {
-    "es": ["enviar", "env[ií]a", "presentar", "presenta", "pagar", "paga", "comprar", "compra ahora", "realizar (el )?pedido", "hacer pedido",
+    "es": ["aprobar", "autorizar", "enviar", "env[ií]a", "presentar", "presenta", "pagar", "paga", "comprar", "compra ahora", "realizar (el )?pedido", "hacer pedido",
            "confirmar", "confirma", "eliminar", "borrar", "firmar", "firma", "transferir", "finalizar( compra)?", "tramitar", "solicitar ahora",
            "reservar", "suscribirse", "publicar"],
-    "fr": ["envoyer", "envoyez", "soumettre", "soumettez", "valider", "validez", "payer", "payez", "acheter", "commander", "passer la commande",
+    "fr": ["approuver", "autoriser", "envoyer", "envoyez", "soumettre", "soumettez", "valider", "validez", "payer", "payez", "acheter", "commander", "passer la commande",
            "confirmer", "confirmez", "supprimer", "signer", "signez", "virement", "transf[ée]rer", "terminer", "d[ée]poser", "r[ée]server",
            "s'abonner", "publier"],
-    "de": ["absenden", "abschicken", "senden", "einreichen", "bezahlen", "zahlen", "jetzt kaufen", "kaufen", "bestellen",
+    "de": ["genehmigen", "freigeben", "autorisieren", "absenden", "abschicken", "senden", "einreichen", "bezahlen", "zahlen", "jetzt kaufen", "kaufen", "bestellen",
            "zahlungspflichtig bestellen", "best[äa]tigen", "l[öo]schen", "unterschreiben", "unterzeichnen", "[üu]berweisen",
            "abschlie(ß|ss)en", "beantragen", "buchen", "abonnieren", "ver[öo]ffentlichen"],
-    "it": ["invia", "inviare", "presenta", "presentare", "paga", "pagare", "acquista", "compra", "ordina", "conferma", "confermare", "elimina",
+    "it": ["approva", "approvare", "autorizza", "invia", "inviare", "presenta", "presentare", "paga", "pagare", "acquista", "compra", "ordina", "conferma", "confermare", "elimina",
            "cancella", "firma", "firmare", "bonifico", "trasferisci", "concludi", "inoltra", "prenota", "pubblica"],
-    "pt": ["enviar", "submeter", "pagar", "comprar", "encomendar", "finalizar (compra|pedido|encomenda)", "confirmar", "eliminar", "excluir",
+    "pt": ["aprovar", "autorizar", "enviar", "submeter", "pagar", "comprar", "encomendar", "finalizar (compra|pedido|encomenda)", "confirmar", "eliminar", "excluir",
            "apagar", "assinar", "transferir", "concluir", "finalizar", "reservar", "publicar"],
     "nl": ["verzenden", "versturen", "verstuur", "indienen", "dien in", "betalen", "betaal", "kopen", "koop nu", "bestellen", "bestel",
            "bevestigen", "bevestig", "verwijderen", "ondertekenen", "onderteken", "overmaken", "afronden", "voltooien", "boeken", "publiceren"],
@@ -110,7 +124,8 @@ SAFE = [r"sign (in|up|out|on)", r"log ?(in|out)", r"(save|keep) (as )?(a )?draft
 NOT_COMMIT = re.compile(r"(?<!\w)(search|filter|sort|next|previous|back|continue|preview|review|cancel(?! (?:my |your )?(?:subscription|account|membership|plan|policy|order))|"
                         r"close|sign in|sign up|log in|login|register|bookmarks?|books|choose file|browse|upload|resend|verify|more|show|view|"
                         r"details|apply coupon|apply code|apply filter)(?!\w)")
-STRONG = re.compile(r"(?<!\w)(pay|order|purchase|buy|submit|delete|transfer|sign and|agree and|send money|place order)(?!\w)")
+STRONG = re.compile(r"(?<!\w)(pay|payment|payments|funds|transaction|order|purchase|buy|submit|delete|erase|transfer|approve|authori[sz]e|"
+                    r"terminate|execute|trade|permanently|disburse|sign and|agree and|send money|place order)(?!\w)")
 
 
 def _pat(words: list[str]) -> re.Pattern:

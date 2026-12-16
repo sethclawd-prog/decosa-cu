@@ -74,7 +74,7 @@ def test_readonly_gate_config_rules():
 
 def test_readonly_gate_refuses_release_and_passes_only_read_posts(server, browser):
     _H.posts.clear()
-    ctx = browser.new_context()
+    ctx = browser.new_context(service_workers="block")
     gate = CommitGate(allow_hosts=["127.0.0.1"], readonly=True, read_posts=[r"/api/query$"]).attach(ctx)
     page = ctx.new_page()
     page.goto(server)
@@ -94,7 +94,7 @@ def test_readonly_gate_refuses_release_and_passes_only_read_posts(server, browse
 
 def test_person_signs_in_then_hands_back(server, browser):
     _H.posts.clear()
-    ctx = browser.new_context()
+    ctx = browser.new_context(service_workers="block")
     gate = CommitGate(allow_hosts=["127.0.0.1"], readonly=True, dom_guard=False).attach(ctx)
     page = ctx.new_page()
     page.goto(server)
@@ -116,7 +116,7 @@ def _chat(answers):
 
 def test_agent_read_only_refuses_setting_changes_and_allows_search(server, browser):
     from decosa_cu import observe as O
-    ctx = browser.new_context()
+    ctx = browser.new_context(service_workers="block")
     CommitGate(allow_hosts=["127.0.0.1"], readonly=True).attach(ctx)
     page = ctx.new_page()
     page.goto(server)
@@ -153,7 +153,7 @@ def test_read_only_refusal_rules_without_a_browser():
 
 def test_read_only_links_are_navigation_unless_their_address_is_an_action(server, browser):
     """Found on the held-out console: the word list read the menu link 'Single sign-on' as a signature."""
-    ctx = browser.new_context()
+    ctx = browser.new_context(service_workers="block")
     page = ctx.new_page()
     page.set_content('<nav><a id=a href="/security/sso">Single sign-on</a> <a id=b href="/user/logout">Sign out</a></nav>')
     from decosa_cu import observe as O

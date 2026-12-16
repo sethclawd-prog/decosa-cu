@@ -100,7 +100,7 @@ def _row(page, role, name):
 
 def _open(browser, server, path="/"):
     HITS.clear()
-    ctx = browser.new_context(viewport={"width": 800, "height": 600})
+    ctx = browser.new_context(service_workers="block", viewport={"width": 800, "height": 600})
     gate = CommitGate(allow_hosts=["127.0.0.1"]).attach(ctx)
     page = ctx.new_page()
     page.goto(f"http://127.0.0.1:{server}{path}")
@@ -229,7 +229,7 @@ def test_closing_a_save_on_close_menu_is_approved_as_its_request(server, browser
 
 def test_a_read_only_gate_never_releases_even_with_an_approval(server, browser):
     HITS.clear()
-    ctx = browser.new_context()
+    ctx = browser.new_context(service_workers="block")
     gate = CommitGate(allow_hosts=["127.0.0.1"], readonly=True).attach(ctx)
     page = ctx.new_page()
     page.goto(f"http://127.0.0.1:{server}/")
