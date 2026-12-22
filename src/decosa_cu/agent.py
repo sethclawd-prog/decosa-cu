@@ -272,7 +272,25 @@ def _int(v) -> Optional[int]:
     return int(m.group(0)) if m else None
 
 
+def _ends_inside_string(text: str) -> bool:
+    """True when the answer stops inside a JSON string and never closes its object: it was cut off (max_tokens) while
+    writing a value. (A stray quote alone, as in `"x": 357",`, still closes its object and stays lenient.)"""
+    i = (text or "").find("{")
+    if i < 0:
+        return False
+    in_str = esc = False
+    for ch in text[i:]:
+        if esc:
+            esc = False
+        elif in_str and ch == "\\":
+            esc = True
+        elif ch == '"':
+            in_str = not in_str
+    return in_str and "}" not in text[i:]
+
+
 def parse(text: str) -> tuple[Optional[dict], Optional[str]]:
+    """The model's answer -> a decision, or (None, why). Never raises: a bad answer is an invalid step, not a crash."""
     js = None
     m = re.search(r"\{.*\}", text or "", re.S)
     if m:
@@ -280,13 +298,22 @@ def parse(text: str) -> tuple[Optional[dict], Optional[str]]:
             js = json.loads(m.group(0), strict=False)
         except json.JSONDecodeError:
             js = None
+    if js is None and _ends_inside_string(text or ""):
+        # cut off mid-value (a long clinical note section as a "type" value): never act on a truncated value
+        return None, "the answer was cut off inside a value (too long for one answer)"
     if js is None and text:          # lenient: stray quotes after numbers, a missing brace
         js = {}
         for k in ("action", "element", "target", "to_target", "x", "y", "to_element", "x2", "y2", "value", "commit", "reason"):
             m2 = re.search(rf'"{k}"\s*:\s*("(?:[^"\\]|\\.)*"|[^,}}\n]*)', text)
             if m2:
                 raw = m2.group(1).strip()
-                js[k] = json.loads(raw) if raw.startswith('"') else raw
+                if raw.startswith('"'):
+                    try:
+                        js[k] = json.loads(raw, strict=False)
+                    except json.JSONDecodeError:
+                        continue
+                else:
+                    js[k] = raw
     if not isinstance(js, dict):
         return None, "not a JSON object"
     act = str(js.get("action") or "").strip().lower()
@@ -404,7 +431,7 @@ def execute(page, d: dict, els: dict, cfg: Config, typed_value: str, *, no_wait:
                         page.mouse.click(*centre(el))
                     if NEWLINE.search(typed_value) and not _focus_is_multiline(page):
                         return False, "a line break typed here would press Enter (it can submit the form): refused", desc
-                    page.keyboard.press("Control+A")
+                    page.keyboard.press("ControlOrMeta+A")  # select all: Control on Linux/Windows, Command on macOS
                     page.keyboard.type(typed_value)
             else:
                 if d.get("x") is not None and d.get("y") is not None:
@@ -412,7 +439,7 @@ def execute(page, d: dict, els: dict, cfg: Config, typed_value: str, *, no_wait:
                 if NEWLINE.search(typed_value) and not _focus_is_multiline(page):
                     return False, "a line break typed here would press Enter (it can submit the form): refused", desc
                 if cfg.type_replaces and _focus_is_field(page):
-                    page.keyboard.press("Control+A")      # "the value replaces what the field holds", as for rows
+                    page.keyboard.press("ControlOrMeta+A")  # "the value replaces what the field holds", as for rows (Command on macOS)
                 page.keyboard.type(typed_value)
         elif a == "select":
             if el is None:
@@ -591,6 +618,7 @@ def _run(page, task: str, chat: ChatFn, *, cfg: Config | None, values: PL.ValueP
                                 fmt=cfg.shot_format, frames=cfg.frames), values)
     seen_text = ""
     released = False                          # a gate release from the previous step that must not outlive it
+    held0 = _held_writes(hooks.gate)
     for n in range(1, cfg.max_steps + 1):
         if time.time() > t_end:
             res.outcome, res.detail = "max_steps", "time limit"
@@ -953,6 +981,16 @@ def _run(page, task: str, chat: ChatFn, *, cfg: Config | None, values: PL.ValueP
         if no_effect >= cfg.max_no_effect:
             res.outcome, res.detail = "blocked", f"{no_effect} actions in a row changed nothing"
             break
+    if res.outcome in ("done", "max_steps") and hooks.gate is not None:
+        # a run is never reported done while a write it caused was held (not approved, or not sent): blocked, with the
+        # held writes named (method + path only). A gate that cannot say counts as held (fail closed).
+        h1 = _held_writes(hooks.gate)
+        new = None if (held0 is None or h1 is None) else h1[len(held0):]
+        if new is None or new:
+            what = "held writes could not be read" if new is None else ", ".join(
+                f"{e.get('method', '?')} {e.get('path') or e.get('host') or '?'}" for e in new[:5])
+            res.guards.append({"rule": "write_held", "detail": what[:200]})
+            res.outcome, res.detail = "blocked", f"a write was held, not sent ({what[:160]})"
     if res.outcome in ("done", "max_steps") and hooks.verify is not None:
         v = _check(hooks.verify, page)
         if v.get("ok"):
@@ -1317,6 +1355,18 @@ class _InFrame:
 
     def __getattr__(self, n):
         return getattr(self._page, n)
+
+
+def _held_writes(gate) -> Optional[list]:
+    """The gate's held-write events so far (commit_held / never_release), or None when the gate cannot say (the caller
+    treats None as held: fail closed)."""
+    try:
+        if hasattr(gate, "of_kind"):
+            return list(gate.of_kind("commit_held", "never_release"))
+        h = gate.held
+        return list(h() if callable(h) else h)
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def scoped(page, el: Optional[dict]):

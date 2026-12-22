@@ -11,7 +11,7 @@ from decosa_cu.netguard import CommitGate
 site = Site()
 with sync_playwright() as pw:
     browser = pw.chromium.launch(headless=True, args=["--use-mock-keychain", "--password-store=basic"])     # never the OS keychain
-    ctx = browser.new_context()
+    ctx = browser.new_context(service_workers="block")             # the gate refuses a context that allows service workers
     gate = CommitGate(allow_hosts=["127.0.0.1"]).attach(ctx)     # only this host; every write held
     page = ctx.new_page()
     page.goto(site.url)

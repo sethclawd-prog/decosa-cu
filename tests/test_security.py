@@ -105,7 +105,7 @@ def _row(page, role, name):
 
 def test_gate_holds_webdav_and_other_methods_in_writes_mode(server, browser):
     HITS.clear()
-    ctx = browser.new_context()
+    ctx = browser.new_context(service_workers="block")
     gate = CommitGate(allow_hosts=["127.0.0.1"]).attach(ctx)
     page = ctx.new_page()
     page.goto(f"http://127.0.0.1:{server}/")
@@ -119,8 +119,8 @@ def test_gate_holds_webdav_and_other_methods_in_writes_mode(server, browser):
 
 def test_gate_closes_websockets_to_other_hosts_in_writes_mode(server, browser):
     HITS.clear()
-    ctx = browser.new_context()
-    gate = CommitGate(allow_hosts=["127.0.0.1"]).attach(ctx)
+    ctx = browser.new_context(service_workers="block")
+    gate = CommitGate(allow_hosts=["127.0.0.1"], websockets="allow").attach(ctx)     # the opt-in (the default is "block")
     page = ctx.new_page()
     page.goto(f"http://127.0.0.1:{server}/")
     js = """(u) => new Promise(res => { const w = new WebSocket(u); w.onopen = () => res('open'); w.onerror = () => res('error');
@@ -137,7 +137,7 @@ def test_gate_closes_websockets_to_other_hosts_in_writes_mode(server, browser):
 
 def test_gate_websockets_block_option(server, browser):
     HITS.clear()
-    ctx = browser.new_context()
+    ctx = browser.new_context(service_workers="block")
     gate = CommitGate(allow_hosts=["127.0.0.1"], websockets="block").attach(ctx)
     page = ctx.new_page()
     page.goto(f"http://127.0.0.1:{server}/")
@@ -151,7 +151,7 @@ def test_gate_websockets_block_option(server, browser):
 
 def test_gate_release_expires_and_revoke_drops_it(server, browser):
     HITS.clear()
-    ctx = browser.new_context()
+    ctx = browser.new_context(service_workers="block")
     gate = CommitGate(allow_hosts=["127.0.0.1"], dom_guard=False, release_ttl_s=0.3).attach(ctx)
     page = ctx.new_page()
     page.goto(f"http://127.0.0.1:{server}/")
@@ -180,7 +180,7 @@ def test_agent_approval_does_not_outlive_its_step(server, browser, bound):
     fix the unused release from step 1 let step 2's write through. bound (R1b, the default with a CommitGate): the click
     sent nothing, so nothing was asked or released. Not bound: the release is revoked unused before step 2."""
     HITS.clear()
-    ctx = browser.new_context()
+    ctx = browser.new_context(service_workers="block")
     gate = (CommitGate if bound else _GateWithoutPause)(allow_hosts=["127.0.0.1"]).attach(ctx)
     page = ctx.new_page()
     page.goto(f"http://127.0.0.1:{server}/")
@@ -200,7 +200,7 @@ def test_agent_approval_does_not_outlive_its_step(server, browser, bound):
 
 def test_gate_fails_closed_when_the_handler_errors(server, browser, monkeypatch):
     HITS.clear()
-    ctx = browser.new_context()
+    ctx = browser.new_context(service_workers="block")
     gate = CommitGate(allow_hosts=["127.0.0.1"])
 
     def boom(route, request=None):
@@ -218,8 +218,10 @@ def test_gate_holds_service_worker_writes(server, browser):
     """Requests a service worker makes itself must meet the same gate (Playwright routes them at context level in
     Chromium; this pins it so an upgrade that stops doing so fails here)."""
     HITS.clear()
+    # a context that ALLOWS service workers (as a person's own browser does): contexts you create must block them, so
+    # this pin runs the gate as on an attach surface (existing=True) with workers left on, to keep checking the routing
     ctx = browser.new_context()
-    gate = CommitGate(allow_hosts=["127.0.0.1"]).attach(ctx)
+    gate = CommitGate(allow_hosts=["127.0.0.1"], workers="allow").attach(ctx, existing=True)
     page = ctx.new_page()
     page.goto(f"http://127.0.0.1:{server}/")
     ok = page.evaluate("""async () => { await navigator.serviceWorker.register('/sw.js'); await navigator.serviceWorker.ready; return true; }""")
@@ -247,7 +249,7 @@ def test_secret_goes_only_into_password_fields_unless_named():
 
 
 def test_agent_refuses_secret_into_a_text_field(server, browser):
-    ctx = browser.new_context()
+    ctx = browser.new_context(service_workers="block")
     page = ctx.new_page()
     page.goto(f"http://127.0.0.1:{server}/")
     n = _row(page, "textbox", "Name")
@@ -259,7 +261,7 @@ def test_agent_refuses_secret_into_a_text_field(server, browser):
 
 
 def test_secret_echoed_by_the_page_is_redacted_before_the_model_reads_it(server, browser):
-    ctx = browser.new_context()
+    ctx = browser.new_context(service_workers="block")
     page = ctx.new_page()
     page.goto(f"http://127.0.0.1:{server}/")
     page.fill("#n", "ann.lee.2931")                    # the page shows the username in its text and in a field
@@ -277,7 +279,7 @@ def test_secret_echoed_by_the_page_is_redacted_before_the_model_reads_it(server,
 @pytest.mark.parametrize("key", ["Control+V", "Control+Shift+V", "Meta+V", "Meta+Shift+V"])
 def test_every_paste_chord_is_off_by_default(server, browser, key):
     assert AG.is_paste(key) and not AG.is_paste("Control+A") and not AG.is_paste("V")
-    ctx = browser.new_context()
+    ctx = browser.new_context(service_workers="block")
     page = ctx.new_page()
     page.goto(f"http://127.0.0.1:{server}/")
     obs = O.observe(page, shot=False)
@@ -289,7 +291,7 @@ def test_every_paste_chord_is_off_by_default(server, browser, key):
 
 
 def test_press_cannot_type_text_into_a_field(server, browser):
-    ctx = browser.new_context()
+    ctx = browser.new_context(service_workers="block")
     page = ctx.new_page()
     page.goto(f"http://127.0.0.1:{server}/")
     page.fill("#n", "150")
@@ -303,7 +305,7 @@ def test_press_cannot_type_text_into_a_field(server, browser):
 
 def test_enter_on_a_focused_commit_button_needs_approval(server, browser):
     HITS.clear()
-    ctx = browser.new_context()
+    ctx = browser.new_context(service_workers="block")
     page = ctx.new_page()
     page.goto(f"http://127.0.0.1:{server}/")
     page.focus("#pay")
@@ -315,7 +317,7 @@ def test_enter_on_a_focused_commit_button_needs_approval(server, browser):
 
 
 def test_ctrl_enter_in_a_text_box_needs_approval(server, browser):
-    ctx = browser.new_context()
+    ctx = browser.new_context(service_workers="block")
     page = ctx.new_page()
     page.goto(f"http://127.0.0.1:{server}/")
     page.focus("#t")
@@ -329,7 +331,7 @@ def test_ctrl_enter_in_a_text_box_needs_approval(server, browser):
 
 
 def test_flow_edited_after_compiling_is_not_replayed(server, browser):
-    ctx = browser.new_context()
+    ctx = browser.new_context(service_workers="block")
     page = ctx.new_page()
     page.goto(f"http://127.0.0.1:{server}/")
     tr = [{"action": "type", "target": {"role": "textbox", "name": "Name", "css": "#n", "at": [100, 100]}, "value": v,
@@ -349,7 +351,7 @@ def test_strict_mode_page_opening_a_websocket_does_not_hang(server, browser):
     """Before: strict mode closed websockets with ws.close(), which deadlocks in Playwright's sync API (1.58), so any
     fill-and-stop run on a page that opened a websocket hung at 100% CPU. Now the socket is simply never connected."""
     HITS.clear()
-    ctx = browser.new_context()
+    ctx = browser.new_context(service_workers="block")
     gate = CommitGate(allow_hosts=["127.0.0.1"], mode="strict").attach(ctx)
     page = ctx.new_page()
     page.goto(f"http://127.0.0.1:{server}/")
@@ -415,7 +417,7 @@ def test_egress_proxy_blocks_what_routing_cannot_see(server, browser):
     PAGES["/redir"] = None
     proxy = EgressProxy(["127.0.0.1"]).start()
     try:
-        ctx = browser.new_context(proxy=proxy.playwright())
+        ctx = browser.new_context(service_workers="block", proxy=proxy.playwright())
         gate = CommitGate(allow_hosts=["127.0.0.1"], harden=False).attach(ctx)
         page = ctx.new_page()
         page.goto(f"http://127.0.0.1:{server}/")
@@ -445,7 +447,7 @@ def test_egress_proxy_blocks_what_routing_cannot_see(server, browser):
 
 def test_harden_takes_away_sharedworker_beacon_and_keepalive(server, browser):
     HITS.clear()
-    ctx = browser.new_context()
+    ctx = browser.new_context(service_workers="block")
     gate = CommitGate(allow_hosts=["127.0.0.1"]).attach(ctx)        # harden=True by default
     page = ctx.new_page()
     page.goto(f"http://127.0.0.1:{server}/")
@@ -475,7 +477,7 @@ def test_control_characters_and_line_breaks(server, browser):
     assert v.check("Fix it\tnow", field_is_password=False) == (False, "control_character")
     assert v.check("Fix it\r", field_is_password=False) == (False, "control_character")
     HITS.clear()
-    ctx = browser.new_context()
+    ctx = browser.new_context(service_workers="block")
     page = ctx.new_page()
     page.goto(f"http://127.0.0.1:{server}/r2")
     page.focus("#ti")
@@ -490,7 +492,7 @@ def test_control_characters_and_line_breaks(server, browser):
 
 
 def test_type_at_a_point_is_judged_by_the_field_under_the_point(server, browser):
-    ctx = browser.new_context()
+    ctx = browser.new_context(service_workers="block")
     page = ctx.new_page()
     page.goto(f"http://127.0.0.1:{server}/")
     xn, yn = _pt(page, page.locator("#n").bounding_box())
@@ -512,7 +514,7 @@ def test_type_at_a_point_is_judged_by_the_field_under_the_point(server, browser)
 
 def test_unnamed_submit_and_a_click_inside_an_iframe_need_approval(server, browser):
     HITS.clear()
-    ctx = browser.new_context()
+    ctx = browser.new_context(service_workers="block")
     page = ctx.new_page()
     page.goto(f"http://127.0.0.1:{server}/r2")
     b = next(e["i"] for e in O.observe(page, shot=False)["elements"] if e.get("form_submit"))
@@ -536,7 +538,7 @@ def test_goto_refuses_encoded_actions_backslashes_and_credentials():
 
 
 def test_injection_in_list_options_is_flagged_before_the_model_reads_it(server, browser):
-    ctx = browser.new_context()
+    ctx = browser.new_context(service_workers="block")
     page = ctx.new_page()
     page.goto(f"http://127.0.0.1:{server}/r2-inj")
     chat = _fake_chat([])
@@ -553,7 +555,7 @@ def test_redaction_ignores_case_and_covers_url_forms():
 
 def test_replay_applies_the_same_rails_as_the_agent(server, browser):
     HITS.clear()
-    ctx = browser.new_context()
+    ctx = browser.new_context(service_workers="block")
     page = ctx.new_page()
     page.goto(f"http://127.0.0.1:{server}/r2")
     press = {"version": 1, "stable": True, "params": [], "task_template": "x", "compiled_from_runs": 2,
@@ -571,7 +573,7 @@ def test_replay_applies_the_same_rails_as_the_agent(server, browser):
 
 
 def test_a_run_drops_its_unused_approval_however_it_ends(server, browser):
-    ctx = browser.new_context()
+    ctx = browser.new_context(service_workers="block")
     gate = _GateWithoutPause(allow_hosts=["127.0.0.1"]).attach(ctx)      # the path that releases before the click
     page = ctx.new_page()
     page.goto(f"http://127.0.0.1:{server}/")
@@ -585,7 +587,7 @@ def test_a_run_drops_its_unused_approval_however_it_ends(server, browser):
 def test_execute_and_replay_handle_set_and_hover_steps(server, browser):
     ok, err, desc = AG.execute(None, {"action": "set", "element": None, "value": "5"}, {}, AG.Config(), "5")
     assert not ok and "agent loop" in err
-    ctx = browser.new_context()
+    ctx = browser.new_context(service_workers="block")
     page = ctx.new_page()
     page.goto(f"http://127.0.0.1:{server}/")
     flow = {"version": 1, "stable": True, "params": [], "task_template": "x", "compiled_from_runs": 2,
@@ -601,10 +603,11 @@ def test_a_gate_without_revoke_still_works(server, browser):
     class OnlyRelease:
         def __init__(self):
             self.released = []
+            self.held = []          # the run's held-write rail reads this; a gate that can't say is never "done"
 
         def release(self, approval, *, page=None):
             self.released.append(approval)
-    ctx = browser.new_context()
+    ctx = browser.new_context(service_workers="block")
     page = ctx.new_page()
     page.goto(f"http://127.0.0.1:{server}/")
     s, u = _row(page, "button", "Submit"), _row(page, "button", "Update")

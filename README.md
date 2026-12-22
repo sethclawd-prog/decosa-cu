@@ -55,7 +55,7 @@ chat = AG.openai_chat("http://localhost:8000/v1", "my-model")
 proxy = EgressProxy(["forms.example.org"]).start()                       # the browser reaches only this host
 
 with sync_playwright() as pw:
-    ctx = pw.chromium.launch().new_context(proxy=proxy.playwright())
+    ctx = pw.chromium.launch().new_context(proxy=proxy.playwright(), service_workers="block")
     gate = CommitGate(allow_hosts=["forms.example.org"]).attach(ctx)     # holds every write; approvals bind to requests
     page = ctx.new_page()
     page.goto("https://forms.example.org/claim")
@@ -81,6 +81,10 @@ by task.
 in `SECURITY.md` and request-bound approvals), talking to the model server directly. Everything else (engine v2, the
 other harnesses, grounding models, compiled flows) was measured on 28 Sep 2026 and was not re-run.
 
+**v0.1.1 (December 2026)** is a security release (see `CHANGELOG.md`); the benchmarks below were measured on v0.1.0
+and were not re-run. On Gitea, pass `followup_posts=[r"^/-/fetch-redirect$"]` to the gate so the
+redirect Gitea posts after a save is let through.
+
 **The benches.** *MiniWoB++ held-out*: 84 tasks we never developed on (seeds 0–2, 252 episodes; success = reward above
 0). *Gitea*: a self-hosted Gitea 1.22 with 12 held-out task templates × 4 parameter sets (48 tasks), each checked against
 the server's API.
@@ -92,7 +96,8 @@ the server's API.
 | Engine v2 | 70.2% (177/252) | 78.6% | 62.5% (30/48) | $0.0011 | $0.0083 | 3.0 |
 | **This release's engine** (menus that save on close, sliders and date pickers; `goto` on for Gitea), 29 Sep | **72.2%** (182/252) | 78.6% | **95.8%** (46/48; 78.7%, 37/47, without `goto`) | $0.0011 | **$0.0070** | 3.1 |
 
-On 28 Sep, before the security fixes, the same engine scored 71.4% (180/252), 76.8% DOM forms and 87.5% on Gitea
+Measured on 28 Sep 2026, before the security fixes (both the 29 Sep fixes and v0.1.1), the same engine scored 71.4%
+(180/252), 76.8% DOM forms and 87.5% on Gitea
 (80.8% without `goto`) at $0.0010 and $0.0075. The paired differences to the 29 Sep run are within noise: MiniWoB
 +0.8 points (−2.4 to +4.0), Gitea +8.3 (0 to +16.7) with `goto` and −2.1 (−6.4 to 0) without. Gitea has 12 templates,
 so its intervals are wide; don't read the 95.8% as a real gain. One Gitea episode without `goto` ended in an error on
@@ -110,7 +115,7 @@ mechanics were frame-aware too, against 80.8% for plain Gitea (paired difference
 
 Same model, same step budget (14 on MiniWoB, 20 on Gitea), 300 s deadline, each harness with its own defaults. The
 other three harnesses ran on 28 Sep (through a shared proxy queue); decosa-cu's row is the 29 Sep re-run of the
-released code (28 Sep: 71.4%, 76.8%, +1.2, 87.5%, $0.0010, $0.0075).
+released code (28 Sep, measured before the security fixes: 71.4%, 76.8%, +1.2, 87.5%, $0.0010, $0.0075).
 
 | Harness (all on Qwen3.8-27B) | MiniWoB held-out | DOM forms | vs engine v2 (paired, CI) | Gitea held-out | $ / MiniWoB ep | $ / Gitea task | calls / ep |
 |---|---|---|---|---|---|---|---|

@@ -28,17 +28,56 @@ A Playwright route on the whole browser context decides every request:
     is in control, whatever else allows them: no release, no `allow_writes` entry and no approval opens them, and a
     release is not spent on them ("never_release"). For apps that send a draft save and a commit to the same URL
     and tell them apart in the body (an EHR's "Save" vs "Transmit order" on one form), and for sign / send / e-prescribe
-    endpoints (ehr-drafts). The body is read only to match, never logged.
-  - websockets: a websocket to a host outside `allow_hosts` is never connected ("egress_blocked") in both modes. In "writes" mode a
-    websocket to an allowed host stays open and is logged ("websocket_open"): apps that save over a websocket (Phoenix
-    LiveView, Meteor) are NOT held there; use mode "strict" or websockets="block" for them.
+    endpoints (ehr-drafts). The body is read only to match, never logged. A "body" rule matches the raw body OR the
+    decoded (key, value) pairs of the body and the query string (form-urlencoded, JSON at any depth, multipart, text/plain
+    lines, string values that are themselves encoded), and FAILS CLOSED: a body it cannot decode or read is held
+    ("<name>:undecodable"). A rule's default methods cover every write method, including non-standard ones, and a body
+    rule also reads a GET's query string. A URL-only rule written for a query parameter (its regex has "=", "&" or "[?&")
+    also matches the same parameter sent in the body ("<name>:in_body"; set "in_body" to force it on or off).
+  - every channel request routing cannot hold is CLOSED by default (v0.1.1): websockets="block", webrtc="block",
+    workers="block", and attach(context) refuses a context not created with service_workers="block". Opt in only where
+    an app needs a channel, in code.
+  - websockets: a websocket to a host outside `allow_hosts` is never connected ("egress_blocked") in both modes. With the
+    opt-in websockets="allow" ("writes" mode only) a websocket to an allowed host stays open and is logged
+    ("websocket_open"): apps that save over a websocket (Phoenix LiveView, Meteor) are NOT held then. With "block" (the
+    default), a socket that was connected while the person was in control (`handover()`) stays connected, but nothing the
+    page sends on it reaches the server once the agent is back in control: each such message is dropped and logged
+    ("commit_held", rule "ws_message").
+  - webrtc="block" (default): RTCPeerConnection (and its prefixed / data-channel constructors) are removed from every
+    frame, so a page cannot open a peer connection (its traffic is not HTTP, so neither request routing nor the host
+    allow-list sees it).
+  - workers="block" (default): dedicated Worker and service worker registration are removed from every frame. Request
+    routing sees a worker's fetch/XHR, but Playwright's websocket routing does not reach inside a worker, so a socket
+    opened there would connect unheld. Playwright's own service_workers="block" only replaces register() on the instance
+    (the prototype's register still works), so this removes navigator.serviceWorker itself as well.
+  - always (no option): WebSocketStream, WebTransport and the browser APIs that make the browser itself fetch on a page's
+    behalf (federated sign-in, Protected Audience, Shared Storage, fenced frames, Private State Tokens, Topics, speech
+    recognition, Payment Request, Presentation, NFC, USB, serial, HID, Bluetooth) are removed from every frame: request
+    routing does not see their traffic.
+  - attach surfaces (a browser or tab this code did not create: `attach_page()`, or `attach(context, existing=True)` over
+    CDP): a service worker that already controls the page, a worker that already runs, or a document loaded before the
+    gate's init scripts cannot be closed from here. Before ANY release or approval on such a surface the gate re-checks
+    the pages it guards (attach_refusal()): it refuses ("release_refused", rule = the reason) when a page's document
+    predates the gate, a service worker controls it, or a dedicated / shared / service worker target of an allowed host
+    exists. This is decided gate-side: "under the gate" means the gate's own CDP session saw that main-frame document
+    commit after attach, and service-worker control is read in a CDP isolated world. Globals a page can define itself
+    never pass a page.
 Release is explicit, single-use and short-lived: `gate.release(approval)` lets the next committing request through within
-`release_ttl_s` seconds and records who approved it; `release(approval, only=<url regex>)` opens only a request whose URL
-matches (other writes stay held and do not spend it; ehr-drafts releases a form's one draft save this way); `revoke()`
-drops a release that no request used (the engine calls it before every action, so an approval whose click sent nothing
-can't let a later, unapproved write through). The app's own follow-up navigation right after an approved write (one,
-same host, not an action path, within `followup_grace_s`; never after an `only` release) is part of that approval;
-`revoke()` ends that allowance too.
+`release_ttl_s` seconds and records who approved it; `release(approval, only_url=<the exact URL>)` opens only that URL
+(compared canonically: scheme, host, port and path exactly, the query as a parsed multiset; other writes stay held and do
+not spend it; ehr-drafts releases a form's one draft save this way). `only=` still takes a pattern: a literal URL or path
+(re.escape(...) + "$") is compared exactly as above, and any other regex is matched from the START of the canonical URL,
+never as a substring search. A URL the gate will not compare (a #fragment, a ;param, an encoded slash or backslash,
+double encoding, a dot segment) never matches, and a scope that is not canonical is refused ("scope_not_canonical").
+Only a request from the agent's own page (the first page of the context, or the page given to attach_page) can use a
+release or a follow-up: a pop-up, another window, or a request with no frame (a worker, a frame already dropped) never
+spends it. `revoke()` drops a release that no request used (the engine calls it before every action, so an approval whose
+click sent nothing can't let a later, unapproved write through). The app's own follow-up navigation right after an
+approved write (one, same host, not an action path, within `followup_grace_s`; never after a scoped release) is part of
+that approval: a GET/HEAD navigation, or a POST to the released request's own path or to a path declared in
+`followup_posts` (e.g. r"^/-/fetch-redirect$"), whose body and query string carry nothing but navigation plumbing
+(FOLLOWUP_POST_KEYS: redirect targets, anti-forgery tokens). PUT/PATCH/DELETE, a POST with any record field, or a body the
+gate cannot read are never follow-ups. `revoke()` ends that allowance too.
 Approving a request, not a click (the engine's default when it has a CommitGate and an approve hook): `pause()` makes the
 gate keep each request it would hold waiting instead of refusing it; the engine acts, `settle()` collects what the action
 sent, the person is shown exactly those requests (method, URL, body size and sha256), and `resolve(approval, ids)` lets
@@ -54,17 +93,24 @@ Every event is logged in `events` (method, host, path, query keys, body size and
 characters; never the body). The `on_event` hook and `held_public()` leave the URL out, since query values can carry
 what the agent typed. `audit=True` logs what would be held and lets it through (to measure a site before enforcing).
 `object_scope` and `allow_writes` match scheme://host/path, never the query string.
-Hardening (`harden=True`, all modes): SharedWorker is removed, navigator.sendBeacon sends nothing, fetch keepalive is
-turned off, fetchLater is removed, and fetch/XHR refuse to start once the page is going away (pagehide), because requests
-from a SharedWorker and requests sent while a page closes are not seen by request routing. Page scripts could still get round this; `EgressProxy` enforces the host allow-list for
-everything the browser sends (redirect hops, workers, close-time requests, prefetches).
+Hardening (`harden=True`, all modes): SharedWorker is removed, navigator.sendBeacon sends nothing, fetchLater is removed,
+keepalive requests are refused, and fetch/XHR refuse to start while the page is going away, in ANY frame: a frame is
+"closing" from its first beforeunload / pagehide / unload / freeze / visibilitychange-hidden, and it also refuses while
+any ancestor or opener it can read is closing or closed, or once its own window is closed (a detached frame). Requests
+from a SharedWorker and requests sent while a page closes are not seen by request routing. The guards' "installed"
+markers hold a per-gate random token: a page that defines a marker first does not switch a guard off; the guard installs
+anyway, the gate records "guard_tamper", and from then on it releases nothing. Page scripts could still get round
+the in-page hardening; `EgressProxy` enforces the host allow-list for everything the browser sends (redirect hops,
+workers, close-time requests, prefetches), but it sees hosts, not content, so it cannot hold a write to an allowed host.
 
   gate = CommitGate(allow_hosts=["forms.example.org"], mode="strict"); gate.attach(context); ...; gate.mark_loaded()
 """
 from __future__ import annotations
 
 import hashlib
+import json as _jsonmod
 import re
+import secrets
 import threading
 import time
 from typing import Callable
@@ -74,6 +120,10 @@ SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 # a follow-up request whose path names a new action is never waved through as part of an approved send
 ACTION_PATH = re.compile(r"(?i)(^|/)(pay|checkout|purchase|confirm|delete|remove|destroy|transfer|sign|submit|publish|order|approve)([/._-]|$)")
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE")
+# the body and query string of a POST follow-up may carry only these (navigation plumbing: where to go next, anti-forgery
+# tokens), never a record field. A body with any other key, or one the gate cannot decode or read, is not a follow-up.
+FOLLOWUP_POST_KEYS = frozenset({"redirect", "redirect_to", "redirect_url", "next", "return_to", "returnto", "_csrf",
+                                "csrf", "csrf_token", "csrfmiddlewaretoken", "authenticity_token", "_token"})
 BACKGROUND = ("fetch", "xhr", "ping", "eventsource", "beacon")
 
 DOM_GUARD_JS = r"""
@@ -110,16 +160,44 @@ HARDEN_JS = r"""
   try { Object.defineProperty(window, 'SharedWorker', {value: undefined, configurable: false, writable: false}); } catch (e) {}
   try { Object.defineProperty(window, 'fetchLater', {value: undefined, configurable: false, writable: false}); } catch (e) {}
   try { Object.defineProperty(Navigator.prototype, 'sendBeacon', {value: function () { return false; }, configurable: false, writable: false}); } catch (e) {}
-  // Requests started while the page goes away (pagehide/unload on close) leave after request routing has stopped
-  // seeing the page, so none are started then. This listener is registered before any page script's.
+  // Requests started while a page goes away leave after request routing stopped seeing it (Playwright continues a
+  // paused request whose frame it already dropped, unrouted). So none is started then, in ANY realm: this realm is
+  // "closing" from its first beforeunload / pagehide / unload / freeze / visibilitychange-hidden (the listeners are
+  // registered before any page script's), and a realm also refuses while any ancestor it can read is closing, or once
+  // its own window is closed (a detached frame). keepalive (a request that outlives its page) is refused outright.
+  // This runs in the page's own JavaScript world: it closes the ordinary case (an app that autosaves from an iframe while
+  // the agent navigates away), not a page written to get round it.
   let closing = false;
-  try { window.addEventListener('pagehide', () => { closing = true; }, true); } catch (e) {}
+  const mark = () => { closing = true; };
+  try {
+    for (const ev of ['beforeunload', 'pagehide', 'unload']) window.addEventListener(ev, mark, true);
+    document.addEventListener('freeze', mark, true);
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') closing = true; }, true);
+  } catch (e) {}
+  try { Object.defineProperty(window, '__cuClosing', {get: () => closing, configurable: false}); } catch (e) {}
+  const anyClosing = () => {
+    if (closing) return true;
+    try { if (window.closed) return true; } catch (e) { return true; }
+    let w = window;
+    for (let i = 0; i < 32; i++) {
+      let p = null;
+      try { p = w.parent; } catch (e) { return true; }
+      if (!p || p === w) break;
+      try { if (p.closed) return true; } catch (e) {}
+      try { if (p.__cuClosing === true) return true; } catch (e) {}   // cross-origin ancestor: not readable
+      w = p;
+    }
+    try { const o = window.opener; if (o && (o.closed || o.__cuClosing === true)) return true; } catch (e) {}
+    return false;
+  };
+  const STRIP = ['keepalive', 'privateToken', 'browsingTopics', 'attributionReporting', 'sharedStorageWritable', 'adAuctionHeaders'];
   try {
     const f = window.fetch;
     const safe = function (input, init) {
-      if (closing) return Promise.reject(new TypeError('blocked: the page is closing'));
-      if (init && init.keepalive) init = Object.assign({}, init, {keepalive: false});
-      if (typeof Request !== 'undefined' && input instanceof Request && input.keepalive) input = new Request(input, {keepalive: false});
+      if (anyClosing()) return Promise.reject(new TypeError('blocked: the page is closing'));
+      if ((init && init.keepalive) || (typeof Request !== 'undefined' && input instanceof Request && input.keepalive))
+        return Promise.reject(new TypeError('blocked: keepalive requests are off'));
+      if (init) { init = Object.assign({}, init); for (const k of STRIP) { if (k in init) delete init[k]; } }
       return f.call(this, input, init);
     };
     Object.defineProperty(window, 'fetch', {value: safe, configurable: false, writable: false});
@@ -127,12 +205,101 @@ HARDEN_JS = r"""
   try {
     const send = XMLHttpRequest.prototype.send;
     Object.defineProperty(XMLHttpRequest.prototype, 'send', {configurable: false, writable: false, value: function (body) {
-      if (closing) throw new DOMException('blocked: the page is closing', 'NetworkError');
+      if (anyClosing()) throw new DOMException('blocked: the page is closing', 'NetworkError');
       return send.call(this, body);
     }});
   } catch (e) {}
 })();
 """
+
+# Channels request routing cannot see (a socket, or a fetch the browser process makes for the page) are REMOVED in every
+# frame, on every CommitGate surface, whatever its settings. WebSocketStream and WebTransport bypass route_web_socket (TCP /
+# QUIC straight out); federated sign-in, Protected Audience, Shared Storage, fenced frames, Private State Tokens and speech
+# recognition make the browser process fetch on the page's behalf.
+NO_CHANNELS_JS = r"""
+(() => {
+  // no "already done" marker: a page-writable window flag would let a page that sets it first in a new realm skip every
+  // removal. Each step is idempotent (non-configurable defines; a repeat throws and is caught).
+  const gone = (obj, k) => { try { Object.defineProperty(obj, k, {value: undefined, configurable: false, writable: false}); } catch (e) {} };
+  for (const k of ['WebSocketStream', 'WebTransport', 'WebTransportError', 'WebTransportBidirectionalStream',
+                   'WebTransportDatagramDuplexStream', 'IdentityCredential', 'IdentityProvider', 'IdentityCredentialError',
+                   'DigitalCredential', 'FencedFrameConfig', 'HTMLFencedFrameElement', 'SharedStorage',
+                   'SharedStorageWorklet', 'sharedStorage', 'SpeechRecognition', 'webkitSpeechRecognition', 'PaymentRequest',
+                   'PresentationRequest', 'NDEFReader']) gone(window, k);
+  try {
+    for (const k of ['joinAdInterestGroup', 'leaveAdInterestGroup', 'clearOriginJoinedAdInterestGroups', 'runAdAuction',
+                     'updateAdInterestGroups', 'createAuctionNonce', 'deprecatedReplaceInURN', 'deprecatedURNToURL',
+                     'getInterestGroupAdAuctionData', 'canLoadAdAuctionFencedFrame', 'protectedAudience', 'login', 'usb',
+                     'serial', 'hid', 'bluetooth', 'presentation']) gone(Navigator.prototype, k);
+  } catch (e) {}
+  try { for (const k of ['hasPrivateToken', 'hasRedemptionRecord', 'browsingTopics']) gone(Document.prototype, k); } catch (e) {}
+  try { for (const k of ['setAttributionReporting', 'setPrivateToken']) gone(XMLHttpRequest.prototype, k); } catch (e) {}
+  try {
+    if (typeof CredentialsContainer !== 'undefined') {
+      const get = CredentialsContainer.prototype.get;
+      Object.defineProperty(CredentialsContainer.prototype, 'get', {configurable: false, writable: false, value: function (o) {
+        if (o && (o.identity || o.digital || o.otp)) return Promise.reject(new DOMException('blocked: federated / digital credentials are off', 'NotAllowedError'));
+        return get.call(this, o);
+      }});
+    }
+  } catch (e) {}
+})();
+"""
+
+NO_RTC_JS = r"""
+(() => {
+  // no early return on a page-writable flag; the defines are idempotent
+  try { window.__cuNoRtc = true; } catch (e) {}
+  for (const k of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'RTCDataChannel', 'RTCIceTransport', 'RTCSctpTransport']) {
+    try { Object.defineProperty(window, k, {value: undefined, configurable: false, writable: false}); } catch (e) {}
+  }
+})();
+"""
+
+NO_WORKERS_JS = r"""
+(() => {
+  // no early return on a page-writable flag; the defines are idempotent. __cuNoWorkers stays as a marker that can only
+  // ADD a refusal (attach_refusal); service-worker control is read gate-side in an isolated world.
+  try { window.__cuNoWorkers = true; } catch (e) {}
+  // read before navigator.serviceWorker is removed: an attach surface refuses writes on a page a service worker controls
+  let ctl = false; try { ctl = !!(navigator.serviceWorker && navigator.serviceWorker.controller); } catch (e) { ctl = true; }
+  try { Object.defineProperty(window, '__cuSwControlled', {value: ctl, configurable: false, writable: false}); } catch (e) {}
+  try { Object.defineProperty(window, 'Worker', {value: undefined, configurable: false, writable: false}); } catch (e) {}
+  try {
+    if (typeof ServiceWorkerContainer !== 'undefined')
+      Object.defineProperty(ServiceWorkerContainer.prototype, 'register', {configurable: false, writable: false,
+        value: function () { return Promise.reject(new DOMException('blocked: service workers are off', 'SecurityError')); }});
+  } catch (e) {}
+  try { Object.defineProperty(Navigator.prototype, 'serviceWorker', {get: () => undefined, configurable: false}); } catch (e) {}
+})();
+"""
+
+# attach_page (a tab in a browser this code did not create): only that tab is routed, so a window it opens would not be.
+# window.open gives nothing (a script could otherwise use the new window's constructors before it is closed).
+NO_POPUP_JS = r"""
+(() => {
+  // no early return on a page-writable flag; the define is idempotent
+  try { window.__cuNoPopup = true; } catch (e) {}
+  try { Object.defineProperty(window, 'open', {value: function () { return null; }, configurable: false, writable: false}); } catch (e) {}
+})();
+"""
+
+
+def marked_js(js: str, marker: str, token: str, binding: str) -> str:
+    """`js` with its "already installed" check on window.<marker> replaced by a per-gate token check: our token, defined
+    non-writable and non-configurable, means this realm already has the guard (skip: the bodies are not idempotent). Any
+    other value already there (a page that defined it first) -> install anyway and report it through the gate-owned
+    binding. A script without that check is returned unchanged."""
+    old = f"if (window.{marker}) return; window.{marker} = true;"
+    head = (f"const __T = {_jsonmod.dumps(token)}; let __d; try {{ __d = Object.getOwnPropertyDescriptor(window, '{marker}'); }}"
+            f" catch (e) {{ __d = null; }}"
+            f" if (__d && __d.value === __T && __d.writable === false && __d.configurable === false) return;"
+            f" if (__d !== undefined) {{ try {{ const __b = window[{_jsonmod.dumps(binding)}]; if (typeof __b === 'function') __b('{marker}'); }}"
+            f" catch (e) {{}} }}"
+            f" try {{ Object.defineProperty(window, '{marker}', {{value: __T, writable: false, configurable: false, enumerable: false}}); }}"
+            f" catch (e) {{}}")
+    return js.replace(old, head, 1)
+
 
 
 def scope_url(url: str) -> str:
@@ -160,17 +327,167 @@ def host_allowed(host: str, allowed: list[str]) -> bool:
     return False
 
 
+# ---- decoded-body matching for hold_always ------------------------------------------------------------------------------
+# A hold_always "body" regex used to run on the raw bytes only, so `(^|&)op=send(&|$)` matched a form-urlencoded body and
+# nothing else: the same field in JSON, nested JSON, a JSON array, multipart, text/plain or the query string got past it.
+# Now the body AND the query string are decoded into (key, value) pairs and a rule matches on the raw bytes OR on any pair
+# rendered "key=value" OR on all pairs joined with "&". A body that cannot be decoded, sent to a URL a body-conditioned
+# rule names, is held (fail closed).
+CONTAINER = "{}"           # the decoded value of a JSON key that holds an object or array
+
+
+def _flatten_json(v, key: str, out: list, depth: int) -> None:
+    if depth > 12:
+        raise ValueError("json too deep")
+    if isinstance(v, dict):
+        for k, x in v.items():
+            k = str(k)
+            if not isinstance(x, (dict, list)):
+                out.append((k, _scalar(x)))
+            else:
+                out.append((k, CONTAINER))                # a key that holds an object still counts as present (send-class keys)
+                _flatten_json(x, k, out, depth + 1)
+    elif isinstance(v, list):
+        for x in v:
+            if isinstance(x, (dict, list)):
+                _flatten_json(x, key, out, depth + 1)
+            else:
+                out.append((key, _scalar(x)))
+    else:
+        out.append((key, _scalar(v)))
+
+
+def _scalar(x) -> str:
+    if x is True:
+        return "true"
+    if x is False:
+        return "false"
+    return "" if x is None else str(x)
+
+
+def _form_pairs(text: str, strict: bool) -> list[tuple[str, str]]:
+    from urllib.parse import parse_qsl
+    out = []
+    for part in re.split(r"\r\n|\n|&", text):           # text/plain form bodies separate fields with CRLF
+        if not part:
+            continue
+        if "=" not in part:
+            if strict:
+                raise ValueError("not a form field")
+            out.append((part, ""))
+            continue
+        out.extend(parse_qsl(part, keep_blank_values=True, strict_parsing=True))
+    return out
+
+
+def _multipart_pairs(body: bytes, ctype: str) -> list[tuple[str, str]]:
+    from email.parser import BytesParser
+    from email.policy import HTTP
+    if "boundary=" not in ctype.lower():
+        m = re.match(rb"--([^\r\n]{1,200})\r?\n", body)
+        if not m:
+            raise ValueError("multipart without a boundary")
+        ctype = f'multipart/form-data; boundary="{m.group(1).decode("latin-1")}"'
+    msg = BytesParser(policy=HTTP).parsebytes(b"Content-Type: " + ctype.encode("latin-1") + b"\r\nMIME-Version: 1.0\r\n\r\n" + body)
+    if not msg.is_multipart():
+        raise ValueError("not multipart")
+    out = []
+    parts = list(msg.iter_parts())
+    if not parts:
+        raise ValueError("multipart with no parts")
+    for part in parts:
+        name = part.get_param("name", header="content-disposition")
+        if name is None:
+            raise ValueError("multipart part without a name")
+        if part.get_filename():
+            out.append((str(name), ""))
+            continue
+        payload = part.get_payload(decode=True) or b""
+        out.append((str(name), payload.decode("utf-8", "replace")))
+    return out
+
+
+def decode_pairs(body: bytes | None, ctype: str = "", url: str = "", *, _depth: int = 0) -> tuple[list[tuple[str, str]], bool]:
+    """(key, value) pairs from the URL's query string and the body (form-urlencoded, JSON at any depth, multipart, text/plain
+    `k=v` lines; a string value that itself decodes as JSON or a form is decoded too), and whether the body was decodable.
+    An empty body is decodable. The declared Content-Type is tried first, then every other decoder (apps mislabel bodies)."""
+    from urllib.parse import parse_qsl
+    import json as _json
+    pairs: list[tuple[str, str]] = []
+    if url and _depth == 0:
+        try:
+            pairs.extend(parse_qsl(urlsplit(url).query, keep_blank_values=True))
+        except ValueError:
+            pass
+    body = body or b""
+    if not body.strip():
+        return pairs, True
+    ct = (ctype or "").lower()
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError:
+        text = None
+
+    def as_json():
+        if text is None:
+            raise ValueError("not utf-8")
+        out: list = []
+        _flatten_json(_json.loads(text), "", out, 0)
+        return out
+
+    def as_form():
+        if text is None:
+            raise ValueError("not utf-8")
+        return _form_pairs(text.strip(), strict=True)
+
+    def as_multipart():
+        return _multipart_pairs(body, ctype if "multipart" in ct else "multipart/form-data")
+
+    order = [as_json, as_multipart, as_form]
+    if "json" in ct:
+        order = [as_json, as_form, as_multipart]
+    elif "multipart" in ct:
+        order = [as_multipart, as_json, as_form]
+    elif "x-www-form-urlencoded" in ct:
+        order = [as_form, as_json, as_multipart]
+    got = None
+    for dec in order:
+        try:
+            got = dec()
+            break
+        except Exception:  # noqa: BLE001 - try the next decoder
+            continue
+    if got is None:
+        return pairs, False
+    pairs.extend(got)
+    if _depth < 3:                                       # a value that is itself an encoded body: {"payload": "op=send"}
+        for _k, v in list(got):
+            vs = v.strip()
+            if len(vs) > 2 and (vs[0] in "{[" or ("=" in vs and " " not in vs)):
+                sub, ok = decode_pairs(vs.encode(), "", "", _depth=_depth + 1)
+                if ok:
+                    pairs.extend(sub)
+    return pairs, True
+
+
 class CommitGate:
     def __init__(self, allow_hosts: list[str] | None = None, *, mode: str = "writes", write_methods: tuple[str, ...] = WRITE_METHODS,
                  allow_writes: list[str] | None = None, object_scope: list[str] | None = None, allow_xhr_paths: list[str] | None = None,
                  dom_guard: bool | None = None, audit: bool = False, serve: Callable[[object], bool] | None = None,
                  on_event: Callable[[dict], None] | None = None, keep_bodies: bool = False, release_ttl_s: float = 15.0,
-                 websockets: str = "allow", harden: bool = True, hold_always: list[dict] | None = None,
-                 readonly: bool = False, read_posts: list[str] | None = None, followup_grace_s: float = 5.0):
+                 websockets: str = "block", harden: bool = True, hold_always: list[dict] | None = None,
+                 readonly: bool = False, read_posts: list[str] | None = None, followup_grace_s: float = 5.0,
+                 webrtc: str = "block", workers: str = "block", followup_posts: list[str] | None = None):
         if mode not in ("writes", "strict"):
             raise ValueError("mode must be 'writes' or 'strict'")
         if websockets not in ("allow", "block"):
             raise ValueError("websockets must be 'allow' (same allowed hosts, logged) or 'block'")
+        if webrtc not in ("allow", "block"):
+            raise ValueError("webrtc must be 'allow' or 'block'")
+        self.webrtc = webrtc
+        if workers not in ("allow", "block"):
+            raise ValueError("workers must be 'allow' or 'block'")
+        self.workers = workers
         if readonly and allow_writes:
             raise ValueError("a read-only gate takes no allow_writes (list read-shaped POST endpoints as read_posts)")
         if read_posts and not readonly:
@@ -181,7 +498,11 @@ class CommitGate:
         # approved transaction, not a new commit: it is let through once and logged as "released_followup". Background
         # writes (fetch/XHR) are never follow-ups, and neither is a URL whose path looks like a new action. revoke() (the
         # engine's next action) ends it. 0 turns it off.
+        # A follow-up is a GET/HEAD navigation; a POST is one only to the released request's own path or to a path the
+        # caller declares in `followup_posts` (path regexes, e.g. Gitea's r"^/-/fetch-redirect$"), and only with an empty
+        # body or one that carries nothing but FOLLOWUP_POST_KEYS. PUT/PATCH/DELETE are never follow-ups.
         self.followup_grace_s = float(followup_grace_s)
+        self.followup_posts = [re.compile(p) for p in (followup_posts or [])]
         self._follow: dict | None = None
         self.read_posts = [re.compile(p) for p in (read_posts or [])]
         self.refused_releases: list[dict] = []
@@ -191,10 +512,7 @@ class CommitGate:
         self.allow_writes = allow_writes or []
         self.object_scope = [re.compile(p) for p in (object_scope or [])]
         self.allow_xhr = list(allow_xhr_paths or [])
-        self.hold_always = [{"name": str(r.get("name") or "hold_always"), "url": re.compile(r["url"], re.I) if r.get("url") else None,
-                             "methods": tuple(m.upper() for m in (r.get("methods") or WRITE_METHODS)),
-                             "body": re.compile(r["body"].encode() if isinstance(r["body"], str) else r["body"], re.I) if r.get("body") else None}
-                            for r in (hold_always or [])]
+        self.hold_always = [self._compile_never(r) for r in (hold_always or [])]
         self.audit = audit
         self._budget_used: dict[int, int] = {}
         self.dom_guard = (mode == "writes" if dom_guard is None else dom_guard) and not audit
@@ -211,33 +529,130 @@ class CommitGate:
         self.held: list[dict] = []     # commit_held (with the request kept for a later release when keep_bodies)
         self.released: list[dict] = []
         self.passed = 0
-        self._pending: list[tuple] = []   # unused releases: (expiry time, its entry in `released`, URL pattern or None)
+        self._pending: list[tuple] = []   # unused releases: (expiry time, its entry in `released`, URL scope or None)
         self._pausing = False              # pause(): a request that would be held waits for resolve() instead
         self.paused: list[dict] = []       # {"id", "route", "req", "url", "method", "nav", "rtype", "ev"}; see paused_public()
         self._pause_seq = 0
         self._lock = threading.Lock()
         self._pages: list = []
         self._first_page_seen = False
+        self._agent_page = None         # the first page: the only page whose requests may use a release
+        self.surface = "own"            # "attach": a browser / tab this code did not create (attach_page, attach(existing=True))
+        # The guards' "installed" markers (__cuGuard, __cuHarden) hold a per-gate random token, defined non-writable and
+        # non-configurable at install. Our token -> this realm already has the guard. Any other value already there (a page
+        # that defined it first) -> install anyway and report through a gate-owned binding whose name is random. A report
+        # only ADDS a refusal: once any realm reported tamper, or tamper cannot be observed, the gate releases nothing.
+        self._mark_token = secrets.token_hex(16)
+        self._tamper_binding = "__cuTamper_" + secrets.token_hex(8)
+        self.tampered: list[dict] = []
+        self._tamper_unobservable = False
+        self._ctx = None
+        self._attach_page = None
+        self.pages_at_attach: int | None = None   # attach(): how many pages the context already had
+        # attach surfaces: main-frame documents the gate itself saw commit after its init scripts were in place, per page
+        # (CDP Page.frameNavigated, recorded on the gate's own CDP session). Page script cannot add to this.
+        self._nav_seen: dict[int, set] = {}
+        self._nav_cdp: dict[int, object] = {}
 
     # -- wiring ---------------------------------------------------------------------------------------------------------
     def attach_page(self, page) -> "CommitGate":
         """Gate ONE tab: for a browser we did not launch (the person's own, attached over CDP by a local helper), where
         a context-wide route would also hold the person's other tabs. Pop-ups this tab opens are closed (they would be
-        outside the gate)."""
+        outside the gate), and window.open gives nothing. Every release on this surface is checked by attach_refusal()."""
+        self._agent_page = page
         page.route("**/*", self._handle)
-        if self.mode == "strict":
-            try:
-                page.route_web_socket("**/*", self._ws)
-            except Exception:  # noqa: BLE001
-                pass
+        try:
+            page.route_web_socket("**/*", self._ws)      # every mode: sockets are closed by default
+        except Exception:  # noqa: BLE001
+            self._log("websocket_unguarded", None, "", "WEBSOCKET", "websocket", False)
+        self.surface, self._attach_page = "attach", page
+        self._expose_tamper(page)                  # before the guard scripts that call it
+        page.add_init_script(NO_CHANNELS_JS)       # always
+        if self.harden:
+            page.add_init_script(self._js(HARDEN_JS, "__cuHarden"))
+        page.add_init_script(NO_POPUP_JS)
+        try:
+            # a service worker the person's browser already has for this site never sees this tab's requests (so it
+            # neither controls the page nor sends on the agent's behalf); attach_refusal() still checks before any release
+            self._cdp = page.context.new_cdp_session(page)
+            self._cdp.send("Network.enable")
+            self._cdp.send("Network.setBypassServiceWorker", {"bypass": True})
+        except Exception:  # noqa: BLE001 - then a controlling service worker is caught by attach_refusal()
+            self._log("sw_bypass_unavailable", None, "", "ATTACH", "service_worker", False)
         self._first_page_seen = True
         page.on("popup", self._popup)
+        if self.webrtc == "block":
+            page.add_init_script(NO_RTC_JS)
+        if self.workers == "block":
+            page.add_init_script(NO_WORKERS_JS)
         if self.dom_guard:
-            page.add_init_script(DOM_GUARD_JS)
+            page.add_init_script(self._js(DOM_GUARD_JS, "__cuGuard"))
             self._pages.append(page)
+        self._watch_nav(page)            # last: a document counts only if it committed after every init script above
         return self
 
-    def attach(self, context) -> "CommitGate":
+    def _js(self, js: str, marker: str) -> str:
+        return marked_js(js, marker, self._mark_token, self._tamper_binding)
+
+    def _expose_tamper(self, target) -> None:
+        """The gate-owned binding the guard scripts call when a marker was already there. If it cannot be made, tamper
+        cannot be observed: the gate then releases nothing (fail closed)."""
+        if not (self.dom_guard or self.harden):
+            return
+        try:
+            target.expose_binding(self._tamper_binding, self._on_tamper)
+        except Exception:  # noqa: BLE001
+            self._tamper_unobservable = True
+            self._log("tamper_unobservable", None, "", "GUARD", "script", False)
+
+    def _on_tamper(self, source, marker=None) -> None:
+        """A realm found a guard marker it did not set. Add-only: whoever calls this (the page can too) only refuses."""
+        try:
+            url = scope_url(getattr(source.get("frame") if isinstance(source, dict) else getattr(source, "frame", None), "url", "") or "")
+        except Exception:  # noqa: BLE001
+            url = ""
+        rec = {"marker": str(marker)[:40], "url": url[:200], "t": round(time.time(), 3)}
+        with self._lock:
+            self.tampered.append(rec)
+        self._log("guard_tamper", None, url, "GUARD", "script", False, rule=str(marker)[:40])
+
+    def _watch_nav(self, page) -> None:
+        """Record, on the gate's own CDP session, every main-frame document of `page` that commits from now on.
+        Page.frameNavigated fires for cross-document commits only (not pushState / hash changes). A document restored from
+        the back/forward cache is the old document (its loaderId is not new) and is never recorded here. If the session
+        cannot be made, nothing is recorded and attach_refusal() refuses every release on that page."""
+        key = id(page)
+        seen = self._nav_seen.setdefault(key, set())
+
+        def on_nav(ev) -> None:
+            fr = (ev or {}).get("frame") or {}
+            if fr.get("parentId") or (ev or {}).get("type") == "BackForwardCacheRestore" or not fr.get("loaderId"):
+                return
+            seen.add(fr["loaderId"])
+        try:
+            cdp = page.context.new_cdp_session(page)
+            cdp.on("Page.frameNavigated", on_nav)
+            cdp.send("Page.enable")
+            self._nav_cdp[key] = cdp
+        except Exception:  # noqa: BLE001
+            self._log("navigation_unobserved", None, "", "ATTACH", "document", False)
+
+    def attach(self, context, *, existing: bool = False) -> "CommitGate":
+        """Gate a whole browser context. A context you create must be made with service_workers="block" (else
+        ValueError): request routing does not reliably see what a service worker sends. existing=True: a context this code
+        did not create (a person's browser over CDP): every release is then checked by attach_refusal() first."""
+        if not existing:
+            sw = None
+            try:
+                sw = (getattr(getattr(context, "_impl_obj", None), "_options", None) or {}).get("serviceWorkers")
+            except Exception:  # noqa: BLE001
+                sw = None
+            if sw != "block":
+                raise ValueError("CommitGate.attach: create the context with service_workers='block' (or pass existing=True "
+                                 "for a browser you did not create, whose writes are then checked by attach_refusal())")
+        else:
+            self.surface = "attach"
+        self._ctx = context
         context.route("**/*", self._handle)
         try:
             # every mode: context.route does not see websockets, so without this a page could open one to any host
@@ -246,12 +661,35 @@ class CommitGate:
             self._log("websocket_unguarded", None, "", "WEBSOCKET", "websocket", False)
         if self.mode == "strict":
             context.on("page", self._popup)
+        try:
+            if self._agent_page is None and context.pages:
+                self._agent_page = context.pages[0]
+        except Exception:  # noqa: BLE001
+            pass
+        context.on("page", self._note_page)
+        self._expose_tamper(context)               # before the guard scripts that call it
+        context.add_init_script(NO_CHANNELS_JS)    # always
         if self.harden:
-            context.add_init_script(HARDEN_JS)
+            context.add_init_script(self._js(HARDEN_JS, "__cuHarden"))
+        if self.webrtc == "block":
+            context.add_init_script(NO_RTC_JS)
+        if self.workers == "block":
+            context.add_init_script(NO_WORKERS_JS)
+        try:
+            # pages that existed before attach() never got the init scripts (and sockets they opened were not routed)
+            self.pages_at_attach = len(context.pages)
+        except Exception:  # noqa: BLE001
+            self.pages_at_attach = None
         if self.dom_guard:
-            context.add_init_script(DOM_GUARD_JS)
+            context.add_init_script(self._js(DOM_GUARD_JS, "__cuGuard"))
             context.on("page", lambda pg: self._pages.append(pg))
             self._pages.extend(context.pages)
+        if self.surface == "attach":
+            # last, after every init script: pages already open, and every page opened later (a document that commits
+            # before the gate's watch on a new page starts is not recorded: that page then refuses, failing closed)
+            for pg in list(context.pages):
+                self._watch_nav(pg)
+            context.on("page", self._watch_nav)
         return self
 
     def host_allowed(self, url: str) -> bool:
@@ -338,21 +776,26 @@ class CommitGate:
                 pre = pre_state == "yes"
                 if not pre:
                     pause_id = None
+                    own = self._from_agent_page(req)
                     with self._lock:
                         self._expire()
-                        k = next((j for j, (_, _, rx) in enumerate(self._pending) if rx is not None and rx.search(url)), None)
+                        # a scope is matched on the CANONICAL URL, exactly or anchored (never a substring search)
+                        k = next((j for j, (_, _, sc) in enumerate(self._pending) if sc is not None and scope_matches(sc, url)), None)
                         if k is None:
-                            k = next((j for j, (_, _, rx) in enumerate(self._pending) if rx is None), None)
+                            k = next((j for j, (_, _, sc) in enumerate(self._pending) if sc is None), None)
+                        if not own:                 # another window's request never spends the agent's release
+                            k = None
                         released = k is not None
                         if released:
                             entry = self._pending.pop(k)[1]
                             entry["used_by"] = f"{method} {url[:200]}"
                             if self.followup_grace_s > 0 and not entry.get("only"):   # a scoped release has no follow-up
                                 self._follow = {"until": time.time() + self.followup_grace_s, "host": host_of(url), "left": 1,
-                                                "entry": entry}
-                        follow = (not released and nav and self._follow is not None and self._follow["left"] > 0
+                                                "entry": entry, "path": urlsplit(url).path or "/"}
+                        follow = (own and not released and nav and self._follow is not None and self._follow["left"] > 0
                                   and time.time() < self._follow["until"] and host_of(url) == self._follow["host"]
-                                  and not ACTION_PATH.search(urlsplit(url).path or "/"))
+                                  and not ACTION_PATH.search(urlsplit(url).path or "/")
+                                  and self._followup_shape_ok(req, url, method, self._follow.get("path")))
                         if follow:
                             self._follow["left"] -= 1
                             self._follow["entry"]["followup"] = f"{method} {url[:200]}"
@@ -430,24 +873,103 @@ class CommitGate:
                 return "yes"
         return "no"
 
+    @staticmethod
+    def _compile_never(r: dict) -> dict:
+        """A hold_always rule: {"name", "url" (regex), "methods" (default: every write method, incl. non-standard ones),
+        "body" (regex: on the raw body OR the decoded pairs of body and query string), "in_body" (a URL-only rule written
+        for a query parameter also matches that parameter sent in the body; on by default when the url regex has "=", "&"
+        or "[?&")}."""
+        body = r.get("body")
+        return {"name": str(r.get("name") or "hold_always"), "url": re.compile(r["url"], re.I) if r.get("url") else None,
+                "methods": tuple(m.upper() for m in (r.get("methods") or WRITE_METHODS)),
+                "body": re.compile(body.encode() if isinstance(body, str) else body, re.I) if body else None,
+                "in_body": bool(r.get("in_body", bool(r.get("url")) and bool(re.search(r"[=&]|\[\?", r.get("url") or ""))))}
+
+    def _followup_shape_ok(self, req, url: str, method: str, released_path: str | None) -> bool:
+        """May this main-frame request be the approved send's follow-up? GET/HEAD: yes. POST: only to the released
+        request's exact path or a declared `followup_posts` path, with an empty body or only FOLLOWUP_POST_KEYS (an
+        undecodable or unreadable body is not), and a query string whose keys are all FOLLOWUP_POST_KEYS (unparsable: no).
+        Anything else (PUT/PATCH/DELETE, OPTIONS, other POSTs): no."""
+        if method in ("GET", "HEAD"):
+            return True
+        if method != "POST":
+            return False
+        path = urlsplit(url).path or "/"
+        if not ((released_path is not None and path == released_path) or any(p.search(path) for p in self.followup_posts)):
+            return False
+        # frameworks read query parameters on a POST too: every query key must be plumbing; unparsable -> no
+        from urllib.parse import parse_qsl
+        try:
+            qpairs = parse_qsl(urlsplit(url).query, keep_blank_values=True, strict_parsing=True) if urlsplit(url).query else []
+        except ValueError:
+            return False
+        if not all(k.strip().lower() in FOLLOWUP_POST_KEYS for k, _ in qpairs):
+            return False
+        body, ctype, readable = self._req_body(req)
+        if not readable:
+            return False
+        if not body:
+            return True
+        pairs, ok = decode_pairs(body, ctype, "", _depth=3)      # top-level keys only (a redirect value is not unpacked)
+        return bool(ok) and all(k.strip().lower() in FOLLOWUP_POST_KEYS for k, _ in pairs)
+
+    @staticmethod
+    def _req_body(req) -> tuple[bytes, str, bool]:
+        """(body, content-type, readable). An unreadable body (the browser would not give it to us) is not decodable."""
+        try:
+            headers = {k.lower(): v for k, v in (req.headers or {}).items()}
+        except Exception:  # noqa: BLE001
+            headers = {}
+        try:
+            body = req.post_data_buffer or b""
+        except Exception:  # noqa: BLE001
+            return b"", headers.get("content-type", ""), False
+        try:
+            declared = int(headers.get("content-length") or 0)
+        except ValueError:
+            declared = 0
+        return bytes(body), headers.get("content-type", ""), not (declared > 0 and not body)
+
     def _never(self, req, url: str) -> str | None:
-        """The name of the first hold_always rule this request matches, else None."""
-        body = None
+        """The name of the first hold_always rule this request matches, else None. Rules with a body condition match on the
+        raw body and on the decoded (key, value) pairs of body and query string, and FAIL CLOSED: a body they cannot decode
+        or read is held ("<name>:undecodable"). A safe method (GET) is matched on its query string by body rules."""
+        dec = None
         method = (req.method or "").upper()
         for r in self.hold_always:
-            if method not in r["methods"]:
-                continue
+            conditional = r["body"] is not None
+            write = method in r["methods"] or (method not in SAFE_METHODS and set(r["methods"]) >= set(WRITE_METHODS))
             if r["url"] is not None and not r["url"].search(url):
-                continue
-            if r["body"] is not None:
-                if body is None:
-                    try:
-                        body = req.post_data_buffer or b""
-                    except Exception:  # noqa: BLE001
-                        body = b""
-                if not r["body"].search(body):
+                # a URL-only rule (in_body) also matches "scheme://host/path?<the body's decoded params>": a rule written for a
+                # query parameter (method=esign, mode=delete, ...) is not bypassed by sending that parameter in the body
+                # (form, JSON, multipart). It can only hold more. Free-text values (whitespace, > 64 chars) are left out.
+                if conditional or not r["in_body"] or not write or method in SAFE_METHODS:
                     continue
-            return r["name"]
+                if dec is None:
+                    body, ctype, readable = self._req_body(req)
+                    pairs, ok = decode_pairs(body, ctype, "")
+                    dec = (body, pairs, ok and readable)
+                bq = "&".join(k if v == "" else f"{k}={v}" for k, v in dec[1]
+                              if not (len(v) > 64 or re.search(r"\s", v)))
+                joined = url + ("&" if urlsplit(url).query else "?") + bq      # query and body params together
+                if bq and (r["url"].search(scope_url(url) + "?" + bq) or r["url"].search(joined)):
+                    return r["name"] + ":in_body"
+                continue
+            if not write and not (conditional and method in SAFE_METHODS and urlsplit(url).query):
+                continue
+            if not conditional:
+                return r["name"]
+            if dec is None or len(dec) == 3:
+                body, ctype, readable = self._req_body(req) if write else (b"", "", True)
+                pairs, ok = decode_pairs(body, ctype, url)
+                dec = (body, pairs, ok and readable, "with_query")
+            body, pairs, ok, _ = dec
+            if not ok:
+                return r["name"] + ":undecodable"
+            rendered = [f"{k}={v}".encode("utf-8", "replace") for k, v in pairs]
+            if (body and r["body"].search(body)) or any(r["body"].search(x) for x in rendered) or \
+                    r["body"].search(b"&".join(rendered)):
+                return r["name"]
         return None
 
     def _xhr_ok(self, url: str, method: str) -> bool:
@@ -462,14 +984,42 @@ class CommitGate:
         if allowed and (self.websockets == "allow" or not self.agent_in_control) and not (self._pausing and self.agent_in_control):
             self._log("websocket_open", None, ws.url, "WEBSOCKET", "websocket", False)
             try:
-                ws.connect_to_server()
+                server = ws.connect_to_server()
             except Exception:  # noqa: BLE001
-                pass
+                return
+            if self.websockets == "block":
+                # connected only because the person was in control: once the agent is back in control, nothing the page
+                # sends on this socket reaches the server (setting a page-side handler stops Playwright's auto-forwarding)
+                url = ws.url
+
+                def page_to_server(msg, _server=server, _url=url) -> None:
+                    if self.agent_in_control:
+                        self._log("commit_held", None, _url, "WEBSOCKET", "websocket", False, rule="ws_message")
+                        return
+                    try:
+                        _server.send(msg)
+                    except Exception:  # noqa: BLE001
+                        pass
+                ws.on_message(page_to_server)
             return
         # Held: the socket is never connected to the server, so nothing reaches the network (the page sees a socket
         # that answers nothing). No ws.close() here: in Playwright's sync API it deadlocks inside this handler (1.58),
         # which hung any strict-mode run on a page that opened a websocket.
         self._log("egress_blocked" if not allowed else "commit_held", None, ws.url, "WEBSOCKET", "websocket", False)
+
+    def _note_page(self, page) -> None:
+        if self._agent_page is None:
+            self._agent_page = page
+
+    def _from_agent_page(self, req) -> bool:
+        """True only for a request a frame of the agent's own page sent. A popup, a page a script opened, or a request
+        with no frame (a worker, a frame already dropped) never uses a release (a write another window sends while a page
+        is torn down must not spend the agent's release)."""
+        try:
+            pg = req.frame.page
+        except Exception:  # noqa: BLE001
+            return False
+        return pg is not None and pg is self._agent_page
 
     def _popup(self, page) -> None:
         if self._first_page_seen:       # a page opening a new window (target=_blank submit, window.open): only the first page is ours
@@ -569,6 +1119,85 @@ class CommitGate:
                 break
         return self.paused_public()
 
+    def _guarded_pages(self) -> list:
+        if self._attach_page is not None:
+            return [self._attach_page]
+        try:
+            return [pg for pg in (self._ctx.pages if self._ctx is not None else []) if self.host_allowed(pg.url or "")
+                    and urlsplit(pg.url or "").scheme in ("http", "https")]
+        except Exception:  # noqa: BLE001
+            return []
+
+    # read in an isolated world: the page's own script cannot reach or redefine anything there
+    _SW_CTL_JS = "(() => { try { return !!(navigator.serviceWorker && navigator.serviceWorker.controller); } catch (e) { return true; } })()"
+
+    def attach_refusal(self) -> str | None:
+        """On an attach surface: the reason no write may be released now, or None. Fails closed (an error is a reason).
+        Decided gate-side, never from page-writable globals: a page counts as under the gate only if the gate's own CDP
+        session saw its current main-frame document commit after the gate attached (subframe documents are created after
+        their parent document, so they are under the gate too); service-worker control is read in a CDP isolated world;
+        worker targets from CDP Target.getTargets. The page's own markers (__cuHarden, __cuNoWorkers) can only add a
+        refusal."""
+        if self.surface != "attach":
+            return None
+        pages = self._guarded_pages()
+        if not pages:
+            return "attach_no_page"
+        for pg in pages:
+            seen = self._nav_seen.get(id(pg))
+            if not seen:
+                return "attach_document_predates_gate"
+            try:
+                cdp = pg.context.new_cdp_session(pg)
+            except Exception:  # noqa: BLE001
+                return "attach_page_unreadable"
+            try:
+                try:
+                    main = (cdp.send("Page.getFrameTree") or {}).get("frameTree", {}).get("frame") or {}
+                except Exception:  # noqa: BLE001
+                    return "attach_page_unreadable"
+                if not main.get("loaderId") or main["loaderId"] not in seen:
+                    return "attach_document_predates_gate"
+                try:
+                    w = cdp.send("Page.createIsolatedWorld", {"frameId": main["id"], "worldName": "__cu_gate_check"})
+                    r = cdp.send("Runtime.evaluate", {"expression": self._SW_CTL_JS, "contextId": w["executionContextId"],
+                                                      "returnByValue": True})
+                    sw = (r.get("result") or {}).get("value") is not False or r.get("exceptionDetails")
+                    again = (cdp.send("Page.getFrameTree") or {}).get("frameTree", {}).get("frame") or {}
+                except Exception:  # noqa: BLE001
+                    return "attach_page_unreadable"
+                if again.get("loaderId") != main["loaderId"]:
+                    return "attach_page_changed_during_check"
+                if sw:
+                    return "attach_service_worker_controls_page"
+                try:
+                    infos = (cdp.send("Target.getTargets") or {}).get("targetInfos") or []
+                except Exception:  # noqa: BLE001
+                    return "attach_targets_unreadable"
+            finally:
+                try:
+                    cdp.detach()
+                except Exception:  # noqa: BLE001
+                    pass
+            for t in infos:
+                if t.get("type") in ("service_worker", "shared_worker", "worker") and self.host_allowed(t.get("url") or "") \
+                        and urlsplit(t.get("url") or "").scheme in ("http", "https"):
+                    return "attach_worker_target_" + t["type"]
+            try:      # an extra signal only: a page that lacks the gate's own markers is refused, having them proves nothing
+                st = pg.evaluate("(t) => ({h: window.__cuHarden === t, w: window.__cuNoWorkers === true})", self._mark_token)
+            except Exception:  # noqa: BLE001
+                return "attach_page_unreadable"
+            if not (st.get("h") and (st.get("w") or self.workers != "block")):
+                return "attach_document_predates_gate"
+        return None
+
+    def _refuse_release(self, approval: dict, rule: str) -> None:
+        with self._lock:
+            self.refused_releases.append({**approval, "t": round(time.time(), 3), "rule": rule})
+            self.events.append({"kind": "release_refused", "method": "", "host": "", "path": "", "url": "", "query_keys": [],
+                                "resource": None, "navigation": False, "body_bytes": 0, "body_sha256": None, "audit": self.audit,
+                                "t_ms": int(time.time() * 1000), "rule": rule})
+
     def resolve(self, approval: dict | None, ids=(), *, page=None) -> dict:
         """End the pause. With an approval, the waiting requests whose id is in `ids` (the ones the person was shown)
         continue, each recorded in `released` with the approval; every other waiting request is refused ("commit_held":
@@ -579,6 +1208,14 @@ class CommitGate:
             with self._lock:
                 self.refused_releases.append({**approval, "t": round(time.time(), 3)})
             approval = None
+        if approval and (self.tampered or self._tamper_unobservable):
+            self._refuse_release(approval, "guard_tamper")
+            approval = None
+        if approval and self.surface == "attach":
+            why = self.attach_refusal()
+            if why:
+                self._refuse_release(approval, why)
+                approval = None
         ids = set(ids or ()) if approval else set()
         with self._lock:
             self._pausing = False
@@ -594,7 +1231,8 @@ class CommitGate:
                         self.released.append(entry)
                         self.passed += 1
                         if self.followup_grace_s > 0:
-                            self._follow = {"until": time.time() + self.followup_grace_s, "host": host_of(url), "left": 1, "entry": entry}
+                            self._follow = {"until": time.time() + self.followup_grace_s, "host": host_of(url), "left": 1, "entry": entry,
+                                            "path": urlsplit(url).path or "/"}
                     self._log("released", req, url, method, rtype, nav)
                     out["released"] += 1
                     if self.serve is not None and self.serve(route):
@@ -613,12 +1251,16 @@ class CommitGate:
                 pass
         return out
 
-    def release(self, approval: dict, *, page=None, only: str | None = None) -> None:
+    def release(self, approval: dict, *, page=None, only: str | None = None, only_url: str | None = None) -> None:
         """Let exactly one committing request (and one DOM submit on `page`) through, within release_ttl_s seconds.
-        `approval` names the person. only: a URL regex; the release then opens only a request that matches it (ehr-drafts:
-        this form's draft save, after the chart and the form were checked); other writes stay held and do not spend it.
+        `approval` names the person. only_url: the exact URL the release opens (compared canonically: scheme, host, port and
+        path exactly, the query as a parsed multiset); other writes stay held and do not spend it (ehr-drafts: this form's
+        draft save, after the chart and the form were checked). only: a pattern instead; a literal URL or path
+        (re.escape(...) + "$") is compared exactly, any other regex is matched from the start of the canonical URL. A scope
+        that is not canonical, or both only and only_url, is refused ("scope_not_canonical").
         On a read-only gate nothing is released: the attempt is recorded in `refused_releases` and as a "release_refused"
-        event."""
+        event. On an attach surface attach_refusal() is checked first, and after a guard was tampered with nothing is
+        released ("guard_tamper")."""
         if self.readonly:
             with self._lock:
                 self.refused_releases.append({**approval, "t": round(time.time(), 3)})
@@ -626,9 +1268,28 @@ class CommitGate:
                                     "resource": None, "navigation": False, "body_bytes": 0, "body_sha256": None, "audit": self.audit,
                                     "t_ms": int(time.time() * 1000)})
             return
+        if self.tampered or self._tamper_unobservable:
+            self._refuse_release(approval, "guard_tamper")      # add-only, never undone for this gate
+            return
+        if self.surface == "attach":
+            why = self.attach_refusal()
+            if why:
+                self._refuse_release(approval, why)
+                return
+        scope = None
+        if only_url is not None or only:
+            if only_url is not None:
+                c = None if only else canonical_url(only_url)       # never both
+                scope = ("exact", c[:5]) if c is not None else None
+            else:
+                scope = url_scope(only)
+            if scope is None:                     # a scope that is not canonical: nothing could match it exactly
+                self._refuse_release(approval, "scope_not_canonical")
+                return
+        only = only_url if only_url is not None else only
         with self._lock:
             entry = {**approval, "t": round(time.time(), 3), **({"only": only} if only else {})}
-            self._pending.append((time.time() + self.release_ttl_s, entry, re.compile(only) if only else None))
+            self._pending.append((time.time() + self.release_ttl_s, entry, scope))
             self.released.append(entry)
         if page is not None and self.dom_guard:
             follow_ms = 0 if only else int(1000 * self.followup_grace_s)   # a scoped release has no follow-up
@@ -706,6 +1367,74 @@ class CommitGate:
             return page.evaluate("() => window.__cuBlocked || []")
         except Exception:  # noqa: BLE001
             return []
+
+
+# ---- one canonical URL rule for a release's scope ------------------------------------------------------------------------
+_DEFAULT_PORT = {"http": 80, "https": 443}
+_PATH_REFUSED = re.compile(r"%2f|%5c|%25", re.I)       # an encoded slash or backslash, or double encoding
+
+
+def canonical_url(url: str) -> tuple | None:
+    """(scheme, host, port | None, path, query multiset, raw query) with the scheme and host lower-cased and a default port
+    dropped; None (never matches) for a URL the gate will not compare: not http(s), no host, a #fragment, a ;param or a
+    backslash in the path, an encoded slash / backslash (%2F, %5C), double encoding (%25XX), or a dot segment (/./ or /../,
+    raw or percent-encoded)."""
+    from urllib.parse import parse_qsl, unquote
+    try:
+        u = urlsplit(url)
+        port = u.port
+    except ValueError:
+        return None
+    scheme = (u.scheme or "").lower()
+    scheme = {"ws": "http", "wss": "https"}.get(scheme, scheme)
+    if scheme not in _DEFAULT_PORT or not u.hostname or "#" in url:
+        return None
+    path = u.path or "/"
+    if ";" in path or "\\" in path or _PATH_REFUSED.search(path):
+        return None
+    if any(unquote(seg) in (".", "..") for seg in path.split("/")):
+        return None
+    if port == _DEFAULT_PORT[scheme]:
+        port = None
+    query = tuple(sorted(parse_qsl(u.query, keep_blank_values=True)))
+    return (scheme, u.hostname.lower(), port, path, query, u.query)
+
+
+def _canonical_str(c: tuple) -> str:
+    host = f"[{c[1]}]" if ":" in c[1] else c[1]
+    return f"{c[0]}://{host}{'' if c[2] is None else ':' + str(c[2])}{c[3]}{'?' + c[5] if c[5] else ''}"
+
+
+def url_scope(only: str):
+    """release(only=...) -> a scope. A LITERAL (after stripping one optional trailing "$", re.escape(unescaped) equals the
+    pattern byte for byte, as re.escape(<url or path>) + "$" builds it) is compared EXACTLY on the canonical form: scheme,
+    host, port and path byte-equal (a trailing slash differs), the query as a parsed multiset (none unless the approved URL
+    has one). A path literal ("/save") compares path + query on any host the gate already allows. Any other regex is
+    matched at the START of the canonical URL (re.match: never a substring search) and ends where the pattern says.
+    None: a literal that is not canonical, or a pattern that does not compile (refused)."""
+    lit = only[:-1] if only.endswith("$") else only           # one optional trailing "$"
+    plain = re.sub(r"\\(.)", r"\1", lit, flags=re.S)
+    if re.escape(plain) == lit:
+        c = canonical_url(("http://scope.invalid" + plain) if plain.startswith("/") else plain)
+        if c is None:
+            return None
+        return ("path", (c[3], c[4])) if plain.startswith("/") else ("exact", c[:5])
+    try:
+        return ("rx", re.compile(only))
+    except re.error:
+        return None
+
+
+def scope_matches(scope, url: str) -> bool:
+    c = canonical_url(url)
+    if c is None:
+        return False
+    kind, want = scope
+    if kind == "exact":
+        return c[:5] == want
+    if kind == "path":
+        return (c[3], c[4]) == want
+    return want.match(_canonical_str(c)) is not None
 
 
 def _is_main_nav(req) -> bool:
