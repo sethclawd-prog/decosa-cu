@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.1 (unreleased)
+## 0.1.1 (2026-12-21)
 
 A security release. Everyone using 0.1.0 should upgrade. 0.1.0 was installed from this repository (the package is not
 on PyPI), so every 0.1.0 user is affected. Some defaults change and a few calls now refuse what 0.1.0 accepted; read

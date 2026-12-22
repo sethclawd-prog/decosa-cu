@@ -27,13 +27,17 @@ res = agent.run(page, task, chat, values=ValuePolicy(sources=[task, *documents])
 | **Injection flag** (`policy.injection_hits`) | Text the model would read (page text, element names, field values, list options) that addresses an AI agent, asks for secrets, tells it to submit, or tells it to send data elsewhere (English and 8+ other languages). It pauses the run before the model reads the text. | Paraphrased instructions, instructions inside images or drawn by CSS (they reach the model only in the screenshot), and anything the patterns don't match. Treat it as a tripwire; the rails above limit what a missed injection can do. |
 | **Compiled flows** (`flow`) | Replay applies the same rails as the agent: values, credentials, key presses, list options, commit checks (coordinate clicks included) and the injection flag. It refuses flows compiled from a single run unless you opt in, and it refuses a flow whose `flow_sha256` doesn't match its content. | The digest catches edits and corruption, not a determined forger. A flow decides what gets typed, so store flows where untrusted parties can't write, or sign them yourself. |
 
-## What 0.1.1 does not stop yet (planned for v0.2.0)
+## What 0.1.1 does not guarantee yet (planned for v0.2.0)
 
-- **A write that request routing never sees.** The gate decides in Playwright's request routing, helped by scripts that
-  run in the page. A page's own scripts can get round those in-page guards, and a request a frame starts while it is
-  being removed can leave without the route handler seeing it. `EgressProxy` keeps every connection on the hosts you
-  allow, but it sees hosts, not content, so it cannot hold such a write to an allowed host. 0.1.1 closes the ordinary
-  case (an app that saves from an iframe as the page goes away). Holding every write at the proxy is planned for v0.2.0.
+- **Don't rely on the gate alone against a hostile page.** The gate holds writes in Playwright's request routing,
+  with help from scripts in the page, and neither layer is a complete guarantee against a page written to evade it.
+  `EgressProxy` keeps every connection on the hosts you allow, but it sees hosts, not content. So on pages you don't
+  trust:
+  - allow only hosts where an unapproved write would be tolerable;
+  - run each task in a fresh, throwaway browser context;
+  - check the stored result after the run instead of trusting the run's status alone.
+
+  Holding every write at the proxy is planned for v0.2.0.
 - **Approvals given before the click.** The approve hook is asked before the action in these cases:
   - there is no gate that can pause (`RemoteGate`, `Hooks(gate=None)`);
   - a websocket is open with `websockets="allow"`;
