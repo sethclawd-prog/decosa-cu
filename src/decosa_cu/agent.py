@@ -431,7 +431,7 @@ def execute(page, d: dict, els: dict, cfg: Config, typed_value: str, *, no_wait:
                         page.mouse.click(*centre(el))
                     if NEWLINE.search(typed_value) and not _focus_is_multiline(page):
                         return False, "a line break typed here would press Enter (it can submit the form): refused", desc
-                    page.keyboard.press("Control+A")
+                    page.keyboard.press("ControlOrMeta+A")  # select all: Control on Linux/Windows, Command on macOS
                     page.keyboard.type(typed_value)
             else:
                 if d.get("x") is not None and d.get("y") is not None:
@@ -439,7 +439,7 @@ def execute(page, d: dict, els: dict, cfg: Config, typed_value: str, *, no_wait:
                 if NEWLINE.search(typed_value) and not _focus_is_multiline(page):
                     return False, "a line break typed here would press Enter (it can submit the form): refused", desc
                 if cfg.type_replaces and _focus_is_field(page):
-                    page.keyboard.press("Control+A")      # "the value replaces what the field holds", as for rows
+                    page.keyboard.press("ControlOrMeta+A")  # "the value replaces what the field holds", as for rows (Command on macOS)
                 page.keyboard.type(typed_value)
         elif a == "select":
             if el is None:

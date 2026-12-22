@@ -70,6 +70,12 @@ The engine (`agent`, `flow`, `commit`):
 - `agent.run` and `flow.replay` return `blocked` where 0.1.0 returned `done`, `verified` or `replayed_unverified` with a
   held write.
 
+### Fixed
+
+- **Typing at a point replaces the field text on macOS.** `type` with a point (and the recovery path after a failed
+  fill) selected the field's text with Control+A, which does not select all on macOS, so the value was appended to
+  what the field held. It now uses Control on Linux and Windows and Command on macOS. This also failed in 0.1.0.
+
 ### Upgrading
 
 1. Install 0.1.1 from this repository as the README shows, pinned to the tag: add `@v0.1.1` to the `git+` URL.
