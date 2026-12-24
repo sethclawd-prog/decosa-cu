@@ -81,8 +81,19 @@ by task.
 in `SECURITY.md` and request-bound approvals), talking to the model server directly. Everything else (engine v2, the
 other harnesses, grounding models, compiled flows) was measured on 28 Sep 2026 and was not re-run.
 
-**v0.1.1 (December 2026)** is a security release (see `CHANGELOG.md`); the benchmarks below were measured on v0.1.0
-and were not re-run. On Gitea, pass `followup_posts=[r"^/-/fetch-redirect$"]` to the gate so the
+**v0.1.1 and v0.1.2 (December 2026)** are security and reliability releases (see `CHANGELOG.md`). The tables below were
+measured on v0.1.0 and were not re-run. On 22 Dec 2026 we ran v0.1.1 and v0.1.2 side by side on the 48 held-out Gitea
+tasks, twice each with and without `goto`, on a busy shared machine:
+
+| Gitea held-out, 2 × 48 runs per cell | v0.1.1 | v0.1.2 | paired difference (95% CI) |
+|---|---|---|---|
+| Success with `goto` | 82.3% (79/96) | 99.0% (95/96) | +16.7 points (+5.2 to +30.2) |
+| Success without `goto` | 76.0% (73/96) | 84.4% (81/96) | +8.3 (−1.0 to +19.8) |
+| Runs that crashed while reading a page | 25 of 192 | 0 of 192 | |
+
+The gain is the crash that v0.1.2 removes. Without the pairs in which a run crashed, the difference is +2.4 (0.0 to
++7.4) and −2.4 (−8.3 to +4.6). The fix was written after we saw the crash on these tasks, so this is not evidence for
+other sites. On Gitea, pass `followup_posts=[r"^/-/fetch-redirect$"]` to the gate so the
 redirect Gitea posts after a save is let through.
 
 **The benches.** *MiniWoB++ held-out*: 84 tasks we never developed on (seeds 0–2, 252 episodes; success = reward above
@@ -155,12 +166,21 @@ calendar (17) and menu (13) categories are small.
 ### Compiled flows
 
 The agent runs a task twice with different parameters; steps that agree become fixed replay steps and steps that
-differ become decision points for the model. On Gitea, flows went **28/28 on unseen parameters, against 19/28 for the
-agent from scratch**, at 2.6 vs 6.1 model calls per task, $0.0031 vs $0.0074, and 5.4 s vs 14.2 s. On MiniWoB, where
-every seed re-randomises the layout, flows reached 84% against the agent's 90% at 59% of the calls. A flow compiled from
-a single run replayed confidently wrong 31% of the time on MiniWoB (compiling from two runs cut that to 3%), so replay
-refuses single-run flows unless you opt in. Caveat: flows exist only where both setup runs succeeded, and a flow
-carries its completion check; both favour flows.
+differ become decision points for the model. On Gitea, flows cost less than half as much as the agent from scratch:
+2.6 vs 6.1 model calls per task and $0.0031 vs $0.0074. They finished 28 of 28 tasks on parameters not used for
+compiling (26 of 28 in a first run, before fixes made on these same tasks).
+
+**Correction (December 2026):** this section used to say "28/28 against 19/28 for the agent". That comparison was
+unfair to the agent, and we no longer claim that flows succeed more often. (1) The agent's first two successes on each
+template became the flow's sources, and the agent was scored on what was left; over all parameter sets of the same 14
+templates it succeeded in 47 of 56 runs (84%). (2) Two other saved agent configurations got 24 of 28 on the same tasks
+(paired p = 0.125 against 28). (3) The flow could call the benchmark's own success check while it ran; the agent could
+not. Only 6 of the 28 flows ran without any model call, and 8 needed a repair.
+
+On MiniWoB, where every seed re-randomises the layout, flows reached 84% against the agent's 90% at 59% of the calls.
+A flow compiled from a single run replayed confidently wrong 31% of the time on MiniWoB (compiling from two runs cut
+that to 3%), so replay refuses single-run flows unless you opt in. Caveat: flows exist only where both setup runs
+succeeded, and a flow carries its completion check; both favour flows.
 
 ### Caveats
 

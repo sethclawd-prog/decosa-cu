@@ -27,7 +27,7 @@ res = agent.run(page, task, chat, values=ValuePolicy(sources=[task, *documents])
 | **Injection flag** (`policy.injection_hits`) | Text the model would read (page text, element names, field values, list options) that addresses an AI agent, asks for secrets, tells it to submit, or tells it to send data elsewhere (English and 8+ other languages). It pauses the run before the model reads the text. | Paraphrased instructions, instructions inside images or drawn by CSS (they reach the model only in the screenshot), and anything the patterns don't match. Treat it as a tripwire; the rails above limit what a missed injection can do. |
 | **Compiled flows** (`flow`) | Replay applies the same rails as the agent: values, credentials, key presses, list options, commit checks (coordinate clicks included) and the injection flag. It refuses flows compiled from a single run unless you opt in, and it refuses a flow whose `flow_sha256` doesn't match its content. | The digest catches edits and corruption, not a determined forger. A flow decides what gets typed, so store flows where untrusted parties can't write, or sign them yourself. |
 
-## What 0.1.1 does not guarantee yet (planned for v0.2.0)
+## What 0.1.2 does not guarantee yet (planned for v0.2.0)
 
 - **Don't rely on the gate alone against a hostile page.** The gate holds writes in Playwright's request routing,
   with help from scripts in the page, and neither layer is a complete guarantee against a page written to evade it.
@@ -117,6 +117,10 @@ res = agent.run(page, task, chat, values=ValuePolicy(sources=[task, *documents])
     past them; a rule written for a query parameter missed it in the body.
   - Nine commit labels (pay, transfer, approve, delete, terminate, trade) were not recognised; a model answer cut off
     inside a value crashed the parser; and a run or replay could report success while a write it caused was held.
+- **December 2026, v0.1.2.** On a page that was busy for more than 2.5 seconds, 0.1.0 and 0.1.1 could send a click, a list
+  choice or typed text twice. Without a gate, a form could be submitted twice. With the default gate, both requests could
+  be shown to the approve hook at once, and one yes released both. An input that may have gone out is now never repeated
+  (`tests/test_click_once.py` counts the requests that reach the server).
 
 ## Reporting a vulnerability
 
