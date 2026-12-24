@@ -389,6 +389,135 @@ def field_format(el: Optional[dict], v: str) -> str:
     return v
 
 
+ACT_MS = 2500            # how long one click or key press may take before it is looked at more closely
+ANSWER_WAIT_S = 20.0     # how long a page load that an action started may take before the page is read as it is
+START_WAIT_S = 0.5       # how long a load may take to start once a page that was slow to react answers again
+NO_ANSWER = " (sent; the page had not answered within 2.5 s, so it was not repeated)"
+BY_POSITION = " (by position)"
+# The flag lives in a closure that only this handle reaches: a page cannot reset it to be clicked twice.
+ARM_JS = """(types) => { const m = {hit: false}; for (const t of types) addEventListener(t, (e) => { if (e.isTrusted) m.hit = true; }, {capture: true}); return m; }"""
+
+
+SENT_LOG, BLOCKED_LOG = "performing click action", "intercepts pointer events"     # Playwright's own words in the call log of a failed click
+
+
+class _Once:
+    """Did an input that ended in an error reach the page? A click that times out may have gone out all the same: the page is slow to
+    answer it, or too busy. Sending it again would submit twice. Two witnesses: a listener in the page, and Playwright's call log.
+    A click counts as not sent only if both say so, or if Playwright says that it blocked it (something else was on top)."""
+
+    def __init__(self, frame, *types: str):
+        try:
+            self.mark = frame.evaluate_handle(ARM_JS, list(types))
+        except Exception:  # noqa: BLE001 - the page is going away: unclear, so never repeated
+            self.mark = None
+
+    def never_arrived(self) -> bool:
+        if self.mark is None:
+            return False
+        try:
+            return self.mark.evaluate("(m) => m.hit === false") is True
+        except Exception:  # noqa: BLE001 - the page went away, most likely because of this input
+            return False
+
+    def same_document(self) -> bool:
+        try:
+            return self.mark is not None and self.mark.evaluate("() => true") is True
+        except Exception:  # noqa: BLE001
+            return False
+
+    def click_not_sent(self, e: Exception) -> bool:
+        """Raises if the page was replaced before the click went out: the old position means nothing on the new page."""
+        log = str(e)
+        sent, blocked = log.rfind(SENT_LOG), log.rfind(BLOCKED_LOG)
+        if sent >= 0 and sent > blocked:
+            return False
+        if sent < 0 and "Call log:" in log and not self.same_document():
+            raise RuntimeError("the page changed before the click went out; nothing was clicked") from None
+        return self.never_arrived() or (blocked > sent >= 0 and self.same_document())
+
+
+def _holds(page, i, frame, v: str) -> bool:
+    """The field already holds v: an input that ended in an error had worked."""
+    if read_value(page, i, frame) == v:
+        return True
+    try:
+        return (frame or page).evaluate("([i, v]) => { const e = document.querySelector('[data-cu=\"' + i + '\"]'); return !!e && e.tagName === 'SELECT' && e.value === v && ![...e.options].some((o) => o.text.trim() === v); }", [i, v]) is True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _slow_to_react(desc: str) -> bool:
+    return desc.endswith((NO_ANSWER, BY_POSITION))
+
+
+def _until_it_answers(target, loads) -> None:
+    """Wait until the page's own script runs again, or until its page load starts: from then on the page cannot answer, and if the
+    load is paused at the gate it never will. Short questions with a real limit: wait_for_function has none once it was asked."""
+    end = time.monotonic() + ANSWER_WAIT_S
+    while time.monotonic() < end and not any(r.is_navigation_request() for r in loads.open):
+        try:
+            target.wait_for_selector("html", state="attached", timeout=500)
+            return
+        except Exception as e:  # noqa: BLE001
+            if type(e).__name__ != "TimeoutError":
+                return
+
+
+class _Loads:
+    """Page loads that start during an action, in the main frame or in the iframe acted on; with writes=True also the writes it
+    sends. wait() lets one that is still unanswered finish, so the next observation shows its result and not the page before it."""
+
+    def __init__(self, page, frame=None, writes: bool = False):
+        self.page, self.frame, self.writes, self.open, self.moved = page, frame, writes, [], False
+        self.end = None                    # one limit for the whole action, however often wait() is called
+        self._h = {"request": self._start, "requestfailed": self._end, "framenavigated": self._nav, "response": self._answered}
+        if not hasattr(page, "on"):        # a stand-in page without events: nothing to wait for
+            self._h = {}
+        for k, f in self._h.items():
+            page.on(k, f)
+
+    def _start(self, r):
+        try:
+            if (r.is_navigation_request() and self._ours(r.frame)) or (self.writes and r.method not in ("GET", "HEAD", "OPTIONS")):
+                self.open.append(r)
+        except Exception:  # noqa: BLE001 - a request without a frame is no page load
+            pass
+
+    def _answered(self, resp):
+        try:
+            if not resp.request.is_navigation_request():     # a page load is over when the frame has moved, not before
+                self._end(resp.request)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _ours(self, f) -> bool:
+        return f == self.page.main_frame or (self.frame is not None and f == self.frame)
+
+    def _end(self, r):
+        if r in self.open:
+            self.open.remove(r)
+
+    def _nav(self, f):
+        self.moved = self.moved or self._ours(f)
+        self.open = [r for r in self.open if r.frame != f] if f != self.page.main_frame else []
+
+    def wait(self, slow: bool = False) -> None:
+        """slow: the page was slow to react to the input, so what it set off may not have started yet."""
+        if slow and self._h and not self.open and not self.moved:
+            _until_it_answers(self.frame or self.page, self)
+            start = time.monotonic() + START_WAIT_S
+            while not self.open and not self.moved and time.monotonic() < start:
+                self.page.wait_for_timeout(50)
+        self.end = self.end or time.monotonic() + ANSWER_WAIT_S
+        while self.open and time.monotonic() < self.end:
+            self.page.wait_for_timeout(50)
+
+    def close(self) -> None:
+        for k, f in self._h.items():
+            self.page.remove_listener(k, f)
+
+
 def execute(page, d: dict, els: dict, cfg: Config, typed_value: str, *, no_wait: bool = False) -> tuple[bool, Optional[str], str]:
     """-> (ok, error, description). Element targets use the tagged node; recovery falls back to its centre.
     no_wait: a click or key press does not wait for the navigation it starts (approve_requests: that request is paused
@@ -403,17 +532,22 @@ def execute(page, d: dict, els: dict, cfg: Config, typed_value: str, *, no_wait:
             "goto": f"goto {d.get('value', '')[:120]}", "set": f"set {tgt} to {d.get('value')!r}", "hover": f"hover {tgt}"}.get(a, a)
     if a not in ("click", "type", "select", "press", "drag", "goto", "scroll"):
         return False, f"{a} is carried out by the agent loop (run) or flow replay, not execute()", desc
+    loads = _Loads(page, (el or {}).get("_frame"))
     try:
         if a == "click":
             if el is not None:
+                once = _Once(el.get("_frame") or page, "pointerdown", "mousedown")
                 try:
-                    loc.click(timeout=2500, no_wait_after=no_wait or None)
-                except Exception:  # noqa: BLE001
-                    if not (cfg.recovery and el.get("box")):
+                    loc.click(timeout=ACT_MS, no_wait_after=no_wait or None)
+                except Exception as e:  # noqa: BLE001
+                    if not once.click_not_sent(e):
+                        desc += NO_ANSWER
+                    elif not (cfg.recovery and el.get("box")):
                         raise
-                    x, y = centre(el)
-                    page.mouse.click(x, y)
-                    desc += " (by position)"
+                    else:
+                        x, y = centre(el)
+                        page.mouse.click(x, y)
+                        desc += BY_POSITION
             elif d.get("x") is not None and d.get("y") is not None:
                 page.mouse.click(*to_px(cfg.clip, page, d["x"], d["y"]))
             else:
@@ -424,9 +558,12 @@ def execute(page, d: dict, els: dict, cfg: Config, typed_value: str, *, no_wait:
                     if el.get("role") in ("clickable", "text", "box", "shape"):
                         raise RuntimeError("not a field")
                     loc.fill(field_format(el, typed_value), timeout=2500)
-                except Exception:  # noqa: BLE001
-                    if not cfg.recovery:
+                except Exception as e:  # noqa: BLE001
+                    done = type(e).__name__ == "TimeoutError" and _holds(page, d["element"], el.get("_frame"), field_format(el, typed_value))
+                    if not done and not cfg.recovery:
                         raise
+                    if done:
+                        return True, None, desc + NO_ANSWER
                     if el.get("box"):
                         page.mouse.click(*centre(el))
                     if NEWLINE.search(typed_value) and not _focus_is_multiline(page):
@@ -447,9 +584,17 @@ def execute(page, d: dict, els: dict, cfg: Config, typed_value: str, *, no_wait:
             try:
                 loc.select_option(label=d.get("value") or "", timeout=2500)
             except Exception:  # noqa: BLE001
-                if not cfg.recovery:
+                if _holds(page, d["element"], el.get("_frame"), d.get("value") or ""):
+                    desc += NO_ANSWER
+                elif not cfg.recovery:
                     raise
-                loc.select_option(value=d.get("value") or "", timeout=2500)
+                else:
+                    try:
+                        loc.select_option(value=d.get("value") or "", timeout=2500)
+                    except Exception:  # noqa: BLE001
+                        if not _holds(page, d["element"], el.get("_frame"), d.get("value") or ""):
+                            raise
+                        desc += NO_ANSWER
         elif a == "press":
             key = (d.get("value") or "Enter").strip()
             if not KEYS_OK.match(key):
@@ -457,7 +602,13 @@ def execute(page, d: dict, els: dict, cfg: Config, typed_value: str, *, no_wait:
             if is_paste(key) and not cfg.allow_paste:
                 return False, "paste is off: values come from the task or your documents, not the clipboard", desc
             if el is not None:
-                loc.press(key, timeout=2500, no_wait_after=no_wait or None)
+                once = _Once(el.get("_frame") or page, "keydown")
+                try:
+                    loc.press(key, timeout=ACT_MS, no_wait_after=no_wait or None)
+                except Exception:  # noqa: BLE001
+                    if once.never_arrived():
+                        raise
+                    desc += NO_ANSWER
             else:
                 page.keyboard.press(key)
         elif a == "drag":
@@ -493,14 +644,20 @@ def execute(page, d: dict, els: dict, cfg: Config, typed_value: str, *, no_wait:
             elif d.get("x") is not None:
                 page.mouse.move(*to_px(cfg.clip, page, d["x"], d["y"] or 500))
             page.mouse.wheel(0, dy)
+        if not no_wait:
+            loads.wait(slow=_slow_to_react(desc))
         try:
             page.wait_for_load_state("domcontentloaded", timeout=3000)
         except Exception:  # noqa: BLE001
             pass
         page.wait_for_timeout(200)
+        if not no_wait:
+            loads.wait()                        # one that started in those 200 ms
         return True, None, desc
     except Exception as e:  # noqa: BLE001 - the failure goes into the history; the loop continues
         return False, f"{type(e).__name__}: {str(e).splitlines()[0][:160] if str(e) else ''}", desc
+    finally:
+        loads.close()
 
 
 # Action words count only as a whole path segment (or right after a slash, as in /logout?next=...): "/payroll",
@@ -1110,6 +1267,7 @@ def approve_requests(page, gate, approve, d: dict, target: dict, act: Callable[[
     Refused: they are refused. A request that arrives after they were collected (a page script firing while the person
     decides) is refused too, and after the pause every write is held again. No request at all: nothing left the browser,
     so the hook is not asked. act() -> (ok, err, desc). -> {"ok", "err", "desc", "requests", "approved": bool | None}"""
+    loads = _Loads(page, target.get("_frame"), writes=True)      # before the pause: if this fails, no pause stays open
     gate.pause()
     try:
         try:
@@ -1117,16 +1275,22 @@ def approve_requests(page, gate, approve, d: dict, target: dict, act: Callable[[
         except Exception:  # noqa: BLE001 - a frame that went away: no DOM submit, nothing to allow
             pass
         ok, err, desc = act()
+        if _slow_to_react(desc):
+            _until_it_answers(target.get("_frame") or page, loads)
         reqs = gate.settle(page)
         if not reqs:
             gate.resolve(None, ())
             return {"ok": ok, "err": err, "desc": desc, "requests": [], "approved": None}
         approved = bool(approve(d, {**target, "requests": reqs}))
+        shown = {r["id"] for r in reqs}
+        mine = [p["req"] for p in gate.paused if p["id"] in shown]
+        loads.open, loads.writes = [r for r in loads.open if r in mine], False       # wait for what was approved, not for the page's own traffic
         gate.resolve({**meta, "approved_by": "approve hook"} if approved else None, [r["id"] for r in reqs] if approved else (),
                      page=target.get("_frame") or page)
         if approved:
             try:
                 page.wait_for_timeout(300)
+                loads.wait()                    # what was approved is answered first: read its result, not the page before it
                 page.wait_for_load_state("domcontentloaded", timeout=5000)
             except Exception:  # noqa: BLE001
                 pass
@@ -1135,6 +1299,7 @@ def approve_requests(page, gate, approve, d: dict, target: dict, act: Callable[[
         # end a pause still open (an exception): what waits is refused. The caller revokes before its next action (that
         # also ends the approved write's follow-up allowance and an unused DOM-submit allowance)
         gate.resolve(None, ())
+        loads.close()
 
 
 def _href(page, el: dict) -> str:

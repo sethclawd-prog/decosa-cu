@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "decosa-cu"
-version = "0.1.1"
+version = "0.1.2"
 description = "A computer-use engine for web agents that stops before the commit: sourced values, credential placeholders, a network commit gate and compiled flows."
 readme = "README.md"
 requires-python = ">=3.10"

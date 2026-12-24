@@ -15,6 +15,7 @@ a spot the table doesn't cover.
 from __future__ import annotations
 
 import base64
+import time
 import hashlib
 import io
 import json
@@ -225,9 +226,36 @@ def frame_rows(page, clip: dict | None, max_elements: int, start: int) -> tuple[
     return rows, "\n".join(texts)
 
 
-def observe(page, *, clip: dict | None = None, shot: bool = True, scale: float = 1.0, max_elements: int = 160,
+# What Playwright says when the document goes away while it is being read.
+_NAVIGATED = ("Execution context was destroyed", "Cannot find context with specified id", "Frame was detached",
+              "Unable to retrieve content because the page is navigating")
+_READ_AGAIN = (*_NAVIGATED, "Unable to capture screenshot")      # the last: a machine too busy to draw the page in time
+READ_WAIT_S = 20.0       # as long as a page load may take (agent.ANSWER_WAIT_S)
+
+
+def observe(page, **kw) -> dict:
+    """{url, title, elements, text, screenshot_b64 (PNG or None), clip, sig}. frames=True adds rows from visible iframes.
+
+    A click that saves often navigates, and the page can go away while it is being read. Reading changes nothing in the
+    application, so the read is repeated on the new page for up to READ_WAIT_S seconds; then the last error is raised."""
+    end, again = time.monotonic() + READ_WAIT_S, False
+    while True:
+        try:
+            return _observe(page, **kw)
+        except Exception as e:  # noqa: BLE001 - Playwright's error class is not imported here
+            left = end - time.monotonic()
+            if (again and left <= 0) or not any(m in str(e) for m in _READ_AGAIN):
+                raise
+            again = True               # a first read can itself wait longer than READ_WAIT_S for a slow page: one more is always due
+        try:
+            page.wait_for_load_state("domcontentloaded", timeout=max(1, left * 1000))
+        except Exception:  # noqa: BLE001 - still loading: the next read decides
+            pass
+        page.wait_for_timeout(100)
+
+
+def _observe(page, *, clip: dict | None = None, shot: bool = True, scale: float = 1.0, max_elements: int = 160,
             v1: bool = False, fmt: str = "png", frames: bool = False) -> dict:
-    """{url, title, elements, text, screenshot_b64 (PNG or None), clip, sig}. frames=True adds rows from visible iframes."""
     if v1:
         # the text-only v1 extractor (the flight recorder SDK's, Apache-2.0), kept so benches can run the old observer
         # through the new loop; imported here so the engine has no import-time dependency outside decosa_cu

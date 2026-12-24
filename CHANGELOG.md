@@ -1,5 +1,54 @@
 # Changelog
 
+## 0.1.2 (2026-12-23)
+
+A security and reliability release. Everyone using 0.1.0 or 0.1.1 should upgrade: on a slow page, those versions could
+send an action twice.
+
+### Security
+
+- **An input that may have gone out is never repeated.** A click got 2.5 seconds. If the page took longer to react, the
+  engine counted the click as failed and clicked again by position, although the first click had often arrived.
+  - *Without a gate*, a slow form could be submitted twice ("Pay" once in the task, two payments at the server).
+  - *With the default gate*, on a page that was busy for more than 2.5 seconds, both requests were collected before the
+    approve hook was asked. The hook was shown both, and one yes released both. On a page that was only slow to answer,
+    the gate already held the second one.
+  - Choosing from a list and typing into a field repeated in the same way.
+
+  The engine now repeats a click only when two independent signs say that it never went out, or when the browser says it
+  blocked the click. For lists and fields it first reads back what the page holds. An action whose page did not answer in
+  time is reported as "sent, not repeated", so the model looks at the page before it does anything else.
+
+### Fixed
+
+- **A slow page no longer skips the question.** When a page was busy, the engine looked for the request before the page
+  had sent it. The write was then held and nobody was asked. It now waits (at most 20 seconds) until the page answers.
+- **The model sees the result of what was approved.** After a yes, the engine waits for the approved request to be
+  answered before it reads the page. It also waits for page loads inside the iframe it acted on. Before, the model could
+  read the old page and try again.
+- **A page that navigates while it is read no longer ends the run.** The read is repeated on the new page for up to
+  20 seconds. The same goes for a screenshot that a busy machine could not take.
+
+### What this does not change
+
+- If the page itself sends more than one write for one click (analytics from an iframe, for example), the approve hook is
+  shown all of them, and one yes covers what was shown. Look at `target["requests"]`, not only at the button's name.
+- A page can still send its own second request after the first was approved. The gate holds it.
+
+### Checked
+
+- 281 tests: 279 pass, 2 need the browser extension, which is not in this repository.
+- 21 new tests drive real slow, busy and redirecting pages and count the requests that reach the server.
+- Benchmark, v0.1.1 against this version, 192 runs each on 48 Gitea tasks: runs that crashed while reading a page 25 -> 0;
+  success 152 -> 176. With `goto` +16.7 points (95% CI +5.2 to +30.2), without `goto` +8.3 (-1.0 to +19.8). Leaving out the
+  crashed runs there is no clear difference, so the gain is the removed crash. The fix was written after we saw the crash
+  on these tasks; it says nothing about other sites.
+
+### Corrected in the README
+
+- The claim that compiled flows went "28/28 against 19/28 for the agent" compared unfairly and is withdrawn; the README
+  gives the full figures. Flows are cheaper; we do not claim that they succeed more often.
+
 ## 0.1.1 (2026-12-21)
 
 A security release. Everyone using 0.1.0 should upgrade. 0.1.0 was installed from this repository (the package is not
